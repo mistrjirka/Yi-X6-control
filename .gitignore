@@ -1,0 +1,17 @@
+/build/
+/tools/
+/releases/
+__pycache__/
+*.pyc
+*.apk
+*.aar
+*.jar
+*.so
+*.p12
+*.jks
+*.keystore
+*.pcap
+*.pcapng
+*.class
+/research/vendor/
+/research/lamax/actionCamController/

@@ -1,0 +1,20 @@
+{
+  "assets/LGPL-2.1.txt": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95",
+  "assets/THIRD_PARTY_NOTICES.txt": "4e545fe984c84c1868bc1dd3d671246b00bd2c89a249befa12a469fb7dd0448c",
+  "tools/libvlc/classes.jar": "04f96719e30ddcbbb38e340a1ece86c8d0baf7140006eb5b73f9d204e3926ba6",
+  "tools/libvlc/deps/annotation.jar": "e36b8e4b8393a4adc74e3d4ab22ad5a36396f0cea2e40b5734eae14937dfd224",
+  "tools/libvlc/deps/arch-common.jar": "65308a06b1c00ee186cb9e19321383f043b993813f1522c47f4a3e3303bdba41",
+  "tools/libvlc/deps/arch-runtime.jar": "c57bea6797743219c1cacafcee2c835f79390996bca44f090f21f9a32810a549",
+  "tools/libvlc/deps/collection.jar": "632a0e5407461de774409352940e292a291037724207a787820c77daf7d33b72",
+  "tools/libvlc/deps/core.jar": "2ad2fb0fae90507ccd7300000267cc01427f7b699f345a3be8aa4dfa964dbdb7",
+  "tools/libvlc/deps/lifecycle-common.jar": "f34831b6c71cd844e1d35d1be49d5e79447c5ab856346531b1e8676fda7374b1",
+  "tools/libvlc/deps/livedata-core.jar": "43e94c890292f35ee5299e3cd82468875cd7a2a4aa6f7d8b67b155a63acbc17d",
+  "tools/libvlc/jni/arm64-v8a/libc++_shared.so": "ab4e6c71b96b851de45a8a9bd86369e7dbc2130a44b3b4520564be94847910f2",
+  "tools/libvlc/jni/arm64-v8a/libvlc.so": "dc1c1ab8c6a4d9a742cb68c75b6aeebbca3d81286114d13f53e451324f26f211",
+  "tools/libvlc/jni/arm64-v8a/libvlcjni.so": "93d40e1fb2b2cefdbc1a01c3494eef11883be00cb33eaa3d29044f93742081fb",
+  "tools/libvlc/res/layout/player_remote.xml": "6fe2b1fcf60bc4fa428daabe24f6543acee6025bcb40df0bbd13d1203a0c25b9",
+  "tools/libvlc/res/layout/surface_view.xml": "4acc1cc9a322747625f64f5b467152fe6769e9d253f4a5c35467a4ba524052dd",
+  "tools/libvlc/res/layout/texture_view.xml": "898e14f67ff69fe40fd8c9c76ca642f34c474932a71193db4d06fcccc0fbc412",
+  "tools/libvlc/res/layout/vlc_video_layout.xml": "bf3ca81c2772b0d52546a40e89066a449051db7367d28b92433a3f2a631a944c",
+  "tools/libvlc/res/values/values.xml": "45c1a81d20a872dba3474476a518a416bb6aec1fb5bd23d89d7ae61459d50263"
+}

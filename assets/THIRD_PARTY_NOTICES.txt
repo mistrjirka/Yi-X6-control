@@ -1,0 +1,12 @@
+Action Camera Control includes unmodified VideoLAN LibVLC Android 3.6.5 binaries
+(ARM64, with debugging symbols optionally stripped) from Maven Central.
+Copyright VideoLAN and contributors. License: LGPL 2.1.
+Library sources: https://code.videolan.org/videolan/libvlcjni
+JNI revision 965e864; VLC revision 4cbf73c397.
+VLC source: https://code.videolan.org/videolan/vlc
+AAR and Java sources: https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.6.5/
+AndroidX dependencies: Android Open Source Project, Apache License 2.0.
+Sources: https://android.googlesource.com/platform/frameworks/support/
+This app links to separate replaceable shared libraries; no restrictions are
+placed on modifying or debugging those libraries. To replace the libraries,
+unpack the APK, replace lib/arm64-v8a/*.so, and rebuild/sign with your own key.

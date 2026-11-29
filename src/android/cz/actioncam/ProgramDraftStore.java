@@ -26,6 +26,7 @@ final class ProgramDraftStore {
     Draft load(CameraModel model){
         try{
             AutonomousProgram p;
+            DailySchedule schedule=model==CameraModel.YI?DailySchedule.parse(get(model,"daily_windows","")):DailySchedule.ALL_DAY;
             String size=get(model,"resolution","");
             if(model==CameraModel.LAMAX){
                 int interval=Integer.parseInt(get(model,"interval","20"));
@@ -35,14 +36,14 @@ final class ProgramDraftStore {
                 String mode=get(model,"mode","Timed group (experimental)");
                 if(mode.equals("Native burst")){
                     String burst=get(model,"burst","");
-                    p=new AutonomousProgram(model,AutonomousProgram.Mode.BURST,AutonomousProgram.burstCount(burst),0,period,size,burst);
+                    p=new AutonomousProgram(model,AutonomousProgram.Mode.BURST,AutonomousProgram.burstCount(burst),0,period,size,burst,schedule,"");
                 }else if(mode.equals("Continuous time-lapse")){
-                    p=new AutonomousProgram(model,AutonomousProgram.Mode.CONTINUOUS,1,Math.multiplyExact(period,1000),period,size,"");
+                    p=new AutonomousProgram(model,AutonomousProgram.Mode.CONTINUOUS,1,Math.multiplyExact(period,1000),period,size,"",schedule,"");
                 }else{
                     int count=Integer.parseInt(get(model,"count",legacy.getString("count","4")));
                     String oldGap=java.math.BigDecimal.valueOf(Integer.parseInt(legacy.getString("gap","500")),3).stripTrailingZeros().toPlainString();
                     int gap=new java.math.BigDecimal(get(model,"gap",oldGap)).multiply(java.math.BigDecimal.valueOf(1000)).intValueExact();
-                    p=new AutonomousProgram(model,AutonomousProgram.Mode.WINDOW,count,gap,period,size,"");
+                    p=new AutonomousProgram(model,AutonomousProgram.Mode.WINDOW,count,gap,period,size,"",schedule,"");
                 }
             }
             double mb=Double.parseDouble(get(model,"mb","2.8"));
@@ -59,7 +60,8 @@ final class ProgramDraftStore {
         String k=p.model.name()+".";
         SharedPreferences.Editor e=drafts.edit().putString(k+"resolution",p.resolution).putString(k+"burst",p.burst)
             .putString(k+"period",Integer.toString(p.periodSeconds)).putString(k+"mode",ProgramOverview.pattern(p))
-            .putString(k+"mb",Double.toString(mb)).putString(k+"signature",p.id()+":"+mb);
+            .putString(k+"mb",Double.toString(mb)).putString(k+"signature",p.id()+":"+mb)
+            .putString(k+"daily_windows",p.schedule.encode());
         if(p.model==CameraModel.LAMAX)e.putString(k+"interval",Integer.toString(p.periodSeconds));
         else if(p.mode==AutonomousProgram.Mode.WINDOW)e.putString(k+"count",Integer.toString(p.count))
             .putString(k+"gap",java.math.BigDecimal.valueOf(p.gapMs,3).stripTrailingZeros().toPlainString());

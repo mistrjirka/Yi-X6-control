@@ -132,6 +132,69 @@ final class LamaxCamera {
         }
         throw new IOException("Shutter command sent, but no new JPEG was verified. Check camera before retrying.");
     }
+    /** One native shutter and a stable, newly reported JPEG size. */
+    PhotoSizeSample measurePhoto(String requested,CaptureRunner.Stop stop,CaptureRunner.Sink log)throws Exception{
+        State initial=read();
+        if(!initial.canShoot||!info.supports(PtpIpClient.GET_OBJECT_INFO))
+            throw new IOException("Stop capture and check camera before testing. JPEG metadata must be available.");
+        requireStorage();
+        PtpProperty originalMode=describe(MODE),originalSize=describe(IMAGE_SIZE);
+        if(originalMode==null||originalSize==null||!(originalSize.current instanceof String))
+            throw new IOException("Cannot verify or restore photo resolution.");
+        String size=requested==null||requested.isEmpty()?(String)originalSize.current:requested;
+        if(size.isEmpty()||!originalSize.canSet(size))throw new IOException("Selected photo resolution is not supported.");
+        Set<Integer> existing=jpegHandles();
+        boolean attempted=false;PhotoSizeSample result=null;Exception failure=null;
+        try{
+            if(stop.stopped())throw new InterruptedIOException("Test cancelled");
+            attempted=true;
+            if(initial.mode!=PHOTO)client.setProperty(originalMode,PHOTO);
+            PtpProperty photoSize=describe(IMAGE_SIZE);
+            if(photoSize==null||!photoSize.canSet(size))throw new IOException("Resolution not offered in photo mode.");
+            client.setProperty(photoSize,size);
+            if(!size.equals(client.property(photoSize)))throw new IOException("Photo resolution readback mismatch.");
+            if(stop.stopped())throw new InterruptedIOException("Test cancelled");
+            log.log("Taking one test JPEG at "+size);
+            client.triggerPhoto();
+            long deadline=YiClient.now()+15000;Integer previous=null;long previousBytes=-1;
+            while(!stop.stopped()&&YiClient.now()<deadline){
+                Thread.sleep(500);
+                Set<Integer> after=jpegHandles();
+                if(!after.containsAll(existing))throw new IOException("JPEG inventory changed during test.");
+                after.removeAll(existing);
+                if(after.size()>1)throw new IOException("More than one new JPEG appeared. Test is ambiguous.");
+                if(after.isEmpty())continue;
+                int handle=after.iterator().next();
+                PtpIpClient.ObjectInfo image=client.objectInfo(handle);
+                if(image.format!=0x3801||image.bytes<=0||!CameraMedia.validName(image.name)||
+                    !"image/jpeg".equals(CameraMedia.mime(image.name)))continue;
+                if(previous!=null&&previous==handle&&previousBytes==image.bytes){
+                    result=new PhotoSizeSample(size,"",image.name,image.bytes,System.currentTimeMillis());break;
+                }
+                previous=handle;previousBytes=image.bytes;
+            }
+            if(result==null)throw new IOException("No new JPEG verified. Check camera before retrying.");
+        }catch(Exception e){failure=e;}
+        finally{
+            if(attempted)try{
+                PtpProperty mode=describe(MODE);
+                if(!isIdle(number(mode)))throw new IOException("Camera is not idle");
+                PtpProperty current=describe(IMAGE_SIZE);
+                if(current==null)throw new IOException("Resolution unavailable");
+                client.setProperty(current,originalSize.current);
+                mode=describe(MODE);
+                if(!mode.canSet(originalMode.current))throw new IOException("Previous mode not available");
+                client.setProperty(mode,originalMode.current);
+            }catch(Exception e){
+                IOException warning=new IOException("Test settings were not restored. Check camera before retrying.",e);
+                if(failure!=null)warning.addSuppressed(failure);failure=warning;
+            }
+        }
+        if(failure!=null)throw failure;
+        if(result==null)throw new IOException("No verified sample.");
+        log.log(String.format(Locale.ROOT,"Measured JPEG: %,d bytes (%s)",result.bytes,result.filename));
+        return result;
+    }
     Set<Integer> jpegHandles()throws IOException{
         if(!info.supports(PtpIpClient.GET_HANDLES))throw new IOException("Camera does not advertise media inventory");
         Set<Integer> ids=new HashSet<>();

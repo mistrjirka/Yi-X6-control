@@ -29,7 +29,7 @@ class Mock:
                        **{k:v[0] for k,v in OPTIONS.items()}}
         self.original=dict(self.settings)
         self.files={"autoexec.ash":b"unknown user script\n"} if mode=="foreign" else {}
-        self.writes=0;self.changes=0;self.error=None
+        self.writes=0;self.changes=0;self.error=None;self.order=[]
         self.thread=threading.Thread(target=self.run,daemon=True);self.thread.start()
     def run(self):
         try:
@@ -58,7 +58,9 @@ class Mock:
                         elif cmd==1282:r["listing"]=[{k:f"{len(v)} bytes|2026-11-29"} for k,v in self.files.items()]
                         elif cmd==1286:
                             self.writes+=1
-                            name=q["param"];assert name=="autoexec.ash" and name not in self.files
+                            name=q["param"];assert name not in self.files
+                            assert name=="autoexec.ash" or self.mode.startswith("daily")
+                            self.order.append(name)
                             with self.data.accept()[0] as d:
                                 d.settimeout(5);send(r);raw=b""
                                 while len(raw)<q["size"]:
@@ -66,7 +68,7 @@ class Mock:
                                     if not part:raise EOFError("Upload ended early")
                                     raw+=part
                                 assert hashlib.md5(raw).hexdigest()==q["md5sum"]
-                                self.files[name]=raw+(b"tamper" if self.mode=="tamper" else b"")
+                                self.files[name]=raw+(b"tamper" if self.mode=="tamper" or (self.mode=="daily-tamper" and name.endswith(".SH")) else b"")
                                 send({"msg_id":7,"type":"put_file_complete"})
                             continue
                         elif cmd==1285:
@@ -80,7 +82,7 @@ class Mock:
                         send(r)
         except Exception as e:self.error=e
 
-for mode in ("install","foreign","mismatch","tamper"):
+for mode in ("install","foreign","mismatch","tamper","daily","daily-tamper"):
     camera=Mock(mode)
     r=subprocess.run(["java","-cp",CP,"cz.actioncam.ProgramStoreProbe",str(camera.port),str(camera.data_port),mode],cwd=ROOT,
                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=25)
@@ -90,10 +92,14 @@ for mode in ("install","foreign","mismatch","tamper"):
     if mode=="install":
         assert camera.writes==1 and camera.settings["photo_size"]=="12M"
         assert b"sleep 58" in camera.files["autoexec.ash"]
+    elif mode=="daily":
+        assert camera.writes==3 and camera.order[-1]=="autoexec.ash"
+        assert b"autonomous v2" in camera.files["autoexec.ash"]
     else:
         assert camera.settings==camera.original,(mode,camera.settings)
         if mode=="foreign":assert camera.writes==0 and camera.changes==0 and camera.files["autoexec.ash"]==b"unknown user script\n"
         if mode=="mismatch":assert camera.writes==0
         if mode=="tamper":assert camera.writes==1 and "Do not reboot" in r.stdout
+        if mode=="daily-tamper":assert "autoexec.ash" not in camera.files and camera.writes==2
     print("PASS startup-file "+mode)
-print("4/4 startup-file protocol cases passed")
+print("6/6 startup-file protocol cases passed")

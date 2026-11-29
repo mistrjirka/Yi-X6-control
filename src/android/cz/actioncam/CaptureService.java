@@ -81,7 +81,7 @@ public final class CaptureService extends Service {
             .setContentTitle("Action Camera Control").setContentText(detail)
             .setSmallIcon(android.R.drawable.ic_menu_camera).setOngoing(true)
             .setContentIntent(open);
-        if(!"FORMAT".equals(mode)&&!"PROGRAM_INSTALL".equals(mode)&&!LamaxBackend.accepts(mode))builder.addAction(new Notification.Action.Builder(
+        if(!"FORMAT".equals(mode)&&!"PROGRAM_INSTALL".equals(mode)&&!"PHOTO_SIZE_TEST".equals(mode)&&!LamaxBackend.accepts(mode))builder.addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_media_pause,"Stop",stop).build());
         return builder.build();
     }
@@ -93,7 +93,7 @@ public final class CaptureService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(intent==null) { stopSelf(); return START_NOT_STICKY; }
         if("STOP".equals(intent.getAction())) {
-            if(LamaxBackend.accepts(mode)){log("Wait for the camera command result.");return START_NOT_STICKY;}
+            if(LamaxBackend.accepts(mode)||"PHOTO_SIZE_TEST".equals(mode)){log("Wait for the camera command result.");return START_NOT_STICKY;}
             if("PROGRAM_INSTALL".equals(mode)){log("Wait for verified startup-file installation before disconnecting.");return START_NOT_STICKY;}
             if("FORMAT".equals(mode)){log("Formatting cannot be interrupted safely. Wait for the result.");return START_NOT_STICKY;}
             cancel=true; stopping=true;
@@ -155,7 +155,10 @@ public final class CaptureService extends Service {
                                     Math.multiplyExact(sec,1000),sec,intent.getStringExtra("resolution"),"");
                                 c.camera.start(p);
                             }else if("LAMAX_STOP".equals(action))c.camera.stop();
-                            else if(single){
+                            else if("PHOTO_SIZE_TEST".equals(action)){
+                                PhotoSizeSample sample=c.camera.measurePhoto(intent.getStringExtra("resolution"),()->cancel,this::log);
+                                new PhotoSampleStore(this).save(model,c.source,sample);FileTransfers.invalidate();
+                            }else if(single){
                                 c.camera.takePhoto(()->cancel);photosDone=1;lastResult="1 photo saved";
                                 FileTransfers.invalidate();
                             }
@@ -187,7 +190,7 @@ public final class CaptureService extends Service {
                     final CaptureRunner.Connector connector=connection.session;
                     if(nativeAction)throw new IOException("Native Lamax control is not a Yi operation");
                     if(program){
-                        YiProgramActions.run(action,intent,connection.session,()->openDataSocket(endpoint.network,host),
+                        YiProgramActions.run(this,action,intent,connection.session,()->openDataSocket(endpoint.network,host),
                             source,()->cancel,this::log);
                     }else{
                         // Read-only file commands are allowed during autonomous capture.
@@ -216,6 +219,7 @@ public final class CaptureService extends Service {
                 }
                 log(cancel?"Stopped":"Finished");
             } catch(Exception e) {
+                if("PHOTO_SIZE_TEST".equals(action))PhotoSampleStore.failed(model,cameraSource,e.getMessage());
                 if(program||"PROBE".equals(action)||preview)ProgramRepository.failed(model,e.getMessage());
                 CameraDiscovery.invalidate();
                 if(e instanceof IOException && (e.getMessage()==null||e.getMessage().contains("Cannot connect")||e.getMessage().contains("No accessible Wi-Fi")||

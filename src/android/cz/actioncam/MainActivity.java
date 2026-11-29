@@ -158,7 +158,8 @@ public final class MainActivity extends Activity {
         ui.full(shell,top);content=ui.column();
         shell.addView(content,new LinearLayout.LayoutParams(-1,0,1f));
         buildHome();
-        LinearLayout programHost=newPage(1);programPanel=new ProgramPanel(this,ui);ui.full(programHost,programPanel);
+        programPanel=new ProgramPanel(this,ui);pages[1]=programPanel;
+        content.addView(programPanel,new LinearLayout.LayoutParams(-1,-1));programPanel.setVisibility(View.GONE);
         buildCamera(newPage(3));
         filesPanel=new FilesPanel(this,ui,this::fileRequest);
         pages[2]=filesPanel;content.addView(filesPanel,new LinearLayout.LayoutParams(-1,-1));
@@ -277,7 +278,7 @@ public final class MainActivity extends Activity {
         LinearLayout logActions=ui.row();
         ui.half(logActions,ui.button("View log",0,()->showLog()),true);
         ui.half(logActions,ui.button("Share log",0,()->shareLog()),false);ui.full(p,logActions);
-        ui.gap(p,14);version=label(p,"Version 0.11.0",12,Ui.MUTED,false);
+        ui.gap(p,14);version=label(p,"Version 0.12.0",12,Ui.MUTED,false);
     }
     private void showLog(){
         ScrollView scroll=new ScrollView(this);logView=ui.text(CaptureService.history(),12,Ui.INK,false);

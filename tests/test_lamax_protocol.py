@@ -66,7 +66,7 @@ def exercise(scenario):
     listener=socket.socket()
     listener.bind(("127.0.0.1", 0)); listener.listen(2); listener.settimeout(12)
     props={MODE:3, INTERVAL:5, DURATION:10, SIZE:"2560x1920"}
-    if scenario=="busy": props[MODE]=7
+    if scenario in ("busy","sample-busy"): props[MODE]=7
     choices={MODE:[1,3,7,9], INTERVAL:[2,3,5,10,20,30,60],
              DURATION:[10,30,65535], SIZE:["2560x1920","4000x3000"]}
     if scenario=="unsupported": choices[DURATION]=[10,30]
@@ -141,15 +141,18 @@ def exercise(scenario):
     if scenario=="start":
         assert writes==[(MODE,9),(SIZE,"4000x3000"),(INTERVAL,20),(DURATION,65535),(MODE,7),(MODE,9)],writes
         assert commands.count(0x100E)==0,"phone-driven repeated shutter"
-    elif scenario in ("unsupported","busy","empty","catalog"):
+    elif scenario in ("unsupported","busy","empty","catalog","sample-busy","sample-unsupported"):
         assert not writes,(scenario,writes)
     elif scenario=="ignored":
         assert (MODE,7) not in writes,writes
-    if scenario in ("single","no-photo"):assert commands.count(0x100E)==1
+    if scenario in ("single","no-photo","sample"):assert commands.count(0x100E)==1
+    if scenario=="sample":
+        assert writes==[(SIZE,"4000x3000"),(SIZE,"2560x1920")],writes
+    if scenario in ("sample-busy","sample-unsupported"):assert commands.count(0x100E)==0
     print(result.stdout.strip())
 
 
 if __name__=="__main__":
-    for scenario in ("start","unsupported","busy","ignored","empty","single","no-photo","catalog"):
+    for scenario in ("start","unsupported","busy","ignored","empty","single","no-photo","catalog","sample","sample-busy","sample-unsupported"):
         exercise(scenario)
-    print("8/8 Lamax protocol cases passed")
+    print("11/11 Lamax protocol cases passed")

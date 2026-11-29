@@ -53,7 +53,7 @@ final class ProgramOverview {
             if(draft==null)throw new IllegalArgumentException("Edit a valid program");
             String size=draft.resolution.isEmpty()?s.actual.getOrDefault("photo_size",""):draft.resolution;
             if(size.isEmpty())throw new IllegalArgumentException("Read camera resolution first");
-            resolved=new AutonomousProgram(model,draft.mode,draft.count,draft.gapMs,draft.periodSeconds,size,draft.burst);
+            resolved=draft.withResolution(size);
             resolved.requiredSettings(s.options);
         }catch(IllegalArgumentException e){error=e.getMessage();}
         switch(s.installed){

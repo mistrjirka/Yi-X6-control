@@ -2,16 +2,16 @@
 
 Native Android app for Xiaomi Yi and Lamax Action X6, implemented independently using their camera protocols. No cloud account, proprietary camera SDK, copied vendor app code or firmware binaries.
 
-**Current version: 0.11.0.** ARM64, Android 8 (API 26) or later. Physical X6 testing is still required.
+**Current version: 0.12.0.** ARM64, Android 8 (API 26) or later. Physical X6 testing is still required.
 
 ## Use
 
 1. Select the camera model in Settings and connect to its Wi-Fi hotspot in Android Wi-Fi settings. Accept Android's no-internet warning.
 2. Camera: live view, with single-photo capture where the firmware advertises it.
-3. Schedule: check actual camera settings, edit a phone-only draft, then apply the appropriate camera-side action.
+3. Schedule: choose continuous or daily capture, configure the photo pattern and resolution directly, run Test photo size if needed, then apply the camera-side action. Draft edits are saved locally.
 4. Photos: browse, preview, select and download. Thumbnails load in the background.
 
-**Yi:** the experimental SD startup script supports repeated photo groups or continuous time-lapse. Install and verify readback before powering the camera off and on. To remove an existing program, power off and back up/remove its startup file using an SD-card reader. Exact camera-side timing and reboot behavior are not verified on real hardware. Daily time windows and clock-loss fallback remain a research task.
+**Yi:** the experimental SD startup script supports repeated photo groups or continuous time-lapse. Install and verify readback before powering the camera off and on. To remove an existing program, power off and back up/remove its startup file using an SD-card reader. Exact camera-side timing and reboot behavior are not verified on real hardware. Experimental daily time windows synchronize the camera clock at installation and fall back to all-day capture when the generated clock helper detects invalid time. Test the actual camera before unattended use.
 
 **Lamax:** when the device advertises native still time-lapse, a compatible interval and unlimited duration, Schedule offers explicit Start and Stop. Start writes and verifies the camera settings, then enters native still time-lapse mode. No repeating shutter commands are sent by the phone. Check that the camera continues saving photos after disconnecting. Automatic capture after power-on is not supported by the known photo API. Use the camera's native shutter/time-lapse menu if remote control is unavailable.
 
@@ -45,4 +45,4 @@ The test suite uses original JVM fixtures and mock camera sockets. It does not c
 - `THIRD_PARTY_POLICY.md`: no proprietary code or vendor assets; dependency pins and release audit.
 - `research/`: interface notes only, no vendor binaries or decompiled source.
 
-See `RELEASE-v0.11.0.md` for current implementation and validation limits.
+See `RELEASE-v0.12.0.md` and `REQUIREMENTS.md` for current implementation and validation limits.

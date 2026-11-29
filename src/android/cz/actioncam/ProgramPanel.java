@@ -2,198 +2,261 @@ package cz.actioncam;
 
 import android.app.*;
 import android.content.*;
+import android.text.*;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-/** Readable overview. Camera readback and phone draft each have a separate
- * summary, and only explicit actions install a camera-resident program. */
+/** One directly editable schedule, with an independent read-only camera
+ * snapshot and a fixed action footer. Valid drafts are saved on the phone
+ * automatically, never implicitly installed. */
 final class ProgramPanel extends LinearLayout {
     private final MainActivity activity;
     private final Ui ui;
     private final ProgramDraftStore drafts;
-    private final TextView installed,actualCadence,boot,capture,lastRead,operation,actualKind,draftLabel,
-        draftCadence,draftKind,storage,storageDetail,help;
-    private final LinearLayout actualFields,draftFields;
-    private final TextView desiredHeading;
-    private final ValueRow actualSpacing,actualResolution,draftSpacing,draftResolution;
-    private final Button read,details,edit,primary,manualGuide;
+    private final PhotoSampleStore samples;
+    private final TextView installed,actualProgram,actualStatus,lastRead,draftLabel,preview,storage,storageDetail,sampleLabel,sampleError,help;
+    private final LinearLayout editorHost;
+    private final Button read,details,primary,test,manualGuide;
+    private final EditText assumedMb;
     private final ProgressBar progress;
+    private ProgramEditor editor;
     private CameraModel model;
-    private ProgramDraftStore.Draft draft;
     private ProgramRepository.State state;
     private ProgramOverview overview;
-    private boolean busy,connected,rendered;
+    private ProgramDraftStore.Draft draft;
+    private boolean busy,connected,loading,rendered;
     private String activeOperation="";
-    private static final class ValueRow {
-        final LinearLayout container;
-        final TextView value;
-        ValueRow(LinearLayout container,TextView value){this.container=container;this.value=value;}
-        void set(String text){value.setText(text);}
-        void visible(boolean visible){container.setVisibility(visible?VISIBLE:GONE);}
-    }
+    private PhotoSampleStore.Result previousAttempt;
 
     ProgramPanel(MainActivity activity,Ui ui){
-        super(activity);this.activity=activity;this.ui=ui;drafts=new ProgramDraftStore(activity);
-        setOrientation(VERTICAL);
-        LinearLayout actual=ui.panel(this);
-        label(actual,"On camera",17,Ui.MUTED,true);
-        ui.gap(actual,3);
-        installed=label(actual,"Not checked",22,Ui.INK,true);
-        actualCadence=label(actual,"",22,Ui.INK,true);
-        actualKind=label(actual,"",13,Ui.MUTED,false);
-        actualFields=ui.column();ui.full(actual,actualFields);
-        actualSpacing=row(actualFields,"Photo spacing","");
-        actualResolution=row(actualFields,"Resolution","");
-        ui.gap(actual,8);
-        boot=row(actual,"Start method","").value;
-        capture=row(actual,"Capture activity","").value;
-        ui.gap(actual,5);
-        lastRead=label(actual,"Not read yet",12,Ui.MUTED,false);
-        operation=label(actual,"",13,Ui.MUTED,false);operation.setVisibility(GONE);
+        super(activity);this.activity=activity;this.ui=ui;drafts=new ProgramDraftStore(activity);samples=new PhotoSampleStore(activity);
+        setOrientation(VERTICAL);setBackgroundColor(Ui.BG);
+        ScrollView scroll=new ScrollView(activity);scroll.setFillViewport(false);scroll.setClipToPadding(false);
+        LinearLayout center=ui.column();center.setGravity(Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        center.setPadding(ui.dp(16),ui.dp(4),ui.dp(16),ui.dp(20));
+        LinearLayout body=ui.column();body.setFocusableInTouchMode(true);
+        center.addView(body,new LayoutParams(Math.min(ui.dp(560),Math.max(ui.dp(200),getResources().getDisplayMetrics().widthPixels-ui.dp(32))),-2));
+        center.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int available=r-l-center.getPaddingLeft()-center.getPaddingRight();
+            if(available>0&&body.getLayoutParams().width!=Math.min(ui.dp(560),available)){
+                body.getLayoutParams().width=Math.min(ui.dp(560),available);body.requestLayout();
+            }
+        });
+        scroll.addView(center,new ScrollView.LayoutParams(-1,-2));
+        addView(scroll,new LayoutParams(-1,0,1f));
+        LinearLayout actual=ui.panel(body);
+        label(actual,"On camera",14,Ui.MUTED,true);
+        installed=label(actual,"Not checked",20,Ui.INK,true);
+        actualProgram=label(actual,"",15,Ui.INK,false);
+        actualStatus=label(actual,"",13,Ui.MUTED,false);
+        lastRead=label(actual,"",12,Ui.MUTED,false);
+        LinearLayout buttons=ui.row();
+        read=ui.button("Check camera",0,this::read);ui.half(buttons,read,true);
+        details=ui.button("Details",0,this::showDetails);ui.half(buttons,details,false);
+        ui.gap(actual,6);ui.full(actual,buttons);
+        ui.gap(body,16);
+        label(body,"Program settings",20,Ui.INK,true);
+        draftLabel=label(body,"Saved on phone, not applied",13,Ui.MUTED,false);
+        ui.gap(body,12);
+        editorHost=ui.column();ui.full(body,editorHost);
+        ui.gap(body,14);ui.line(body);ui.gap(body,12);
+        label(body,"Storage estimate",17,Ui.INK,true);
+        sampleLabel=label(body,"No measured photo",15,Ui.INK,true);
+        ui.gap(body,4);
+        test=ui.button("Test photo size",0,this::testPhoto);ui.full(body,test);
+        sampleError=label(body,"",13,Ui.MUTED,false);
+        ui.gap(body,6);
+        label(body,"Assumed MB/photo (if not measured)",13,Ui.MUTED,true);
+        assumedMb=ui.field("2.8",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        assumedMb.setContentDescription("Assumed megabytes per photo");ui.full(body,assumedMb);
+        ui.gap(body,6);
+        storage=label(body,"",19,Ui.INK,true);
+        storageDetail=label(body,"",13,Ui.MUTED,false);
+        ui.gap(body,12);
+        manualGuide=ui.button("Manual camera setup",0,this::showLamaxSetup);ui.full(body,manualGuide);
+
+        LinearLayout footer=ui.column();footer.setPadding(ui.dp(16),ui.dp(6),ui.dp(16),ui.dp(8));
+        footer.setBackgroundColor(Ui.SURFACE);ui.line(this);ui.full(this,footer);
+        preview=label(footer,"",14,Ui.INK,true);
+        help=label(footer,"",12,Ui.MUTED,false);
         progress=new ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal);
-        progress.setIndeterminate(true);progress.setVisibility(GONE);ui.full(actual,progress);
-        ui.gap(actual,8);
-        LinearLayout cameraActions=ui.row();
-        read=ui.button("Check camera",0,this::read);ui.half(cameraActions,read,true);
-        details=ui.button("Details",0,this::showDetails);ui.half(cameraActions,details,false);
-        ui.full(actual,cameraActions);
-        ui.gap(this,16);
-        LinearLayout desired=ui.column();ui.full(this,desired);
-        desiredHeading=label(desired,"Program to use",19,Ui.INK,true);
-        draftLabel=label(desired,"Phone draft",13,Ui.MUTED,false);
-        draftFields=ui.column();ui.full(desired,draftFields);
-        ui.gap(draftFields,8);
-        draftCadence=label(draftFields,"",24,Ui.INK,true);
-        draftKind=label(draftFields,"",13,Ui.MUTED,false);
-        ui.gap(draftFields,4);
-        draftSpacing=row(draftFields,"Photo spacing","");
-        draftResolution=row(draftFields,"Resolution","");
-        ui.gap(desired,10);ui.line(desired);ui.gap(desired,10);
-        label(desired,"SD-card estimate",14,Ui.MUTED,true);
-        storage=label(desired,"Read camera for free space",18,Ui.INK,true);
-        storageDetail=label(desired,"",12,Ui.MUTED,false);
-        ui.gap(desired,12);
-        primary=ui.button("Install on camera",1,this::primary);ui.full(desired,primary);
-        ui.gap(desired,5);
-        help=label(desired,"",13,Ui.MUTED,false);
-        ui.gap(desired,8);
-        edit=ui.button("Edit program",0,this::edit);ui.full(desired,edit);
-        ui.gap(desired,4);
-        manualGuide=ui.button("Camera setup guide",0,this::showLamaxSetup);
-        manualGuide.setVisibility(GONE);ui.full(desired,manualGuide);
-        setModel(activity.cameraModel());
+        progress.setIndeterminate(true);progress.setVisibility(GONE);ui.full(footer,progress);
+        ui.gap(footer,4);
+        primary=ui.button("Check camera",1,this::primary);ui.full(footer,primary);
+        assumedMb.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int st,int c,int a){}
+            public void onTextChanged(CharSequence s,int st,int b,int c){
+                if(!loading){saveDraft();update();}
+            }
+            public void afterTextChanged(Editable e){}
+        });
+        state=ProgramRepository.get();setModel(activity.cameraModel());
         update();
     }
-
     private TextView label(LinearLayout p,String text,int sp,int color,boolean bold){
         TextView t=ui.text(text,sp,color,bold);ui.full(p,t);return t;
     }
-    private ValueRow row(LinearLayout parent,String name,String value){
-        LinearLayout r=ui.row();r.setGravity(Gravity.TOP);r.setPadding(0,ui.dp(4),0,ui.dp(4));
+    private void row(LinearLayout parent,String name,String value){
+        LinearLayout r=ui.row();r.setGravity(Gravity.TOP);r.setPadding(0,ui.dp(3),0,ui.dp(3));
         TextView key=ui.text(name,14,Ui.MUTED,false);
         TextView val=ui.text(value,14,Ui.INK,true);val.setGravity(Gravity.END|Gravity.TOP);
-        LinearLayout.LayoutParams left=new LinearLayout.LayoutParams(0,-2,0.44f);left.rightMargin=ui.dp(8);
-        r.addView(key,left);r.addView(val,new LinearLayout.LayoutParams(0,-2,0.56f));ui.full(parent,r);
-        return new ValueRow(r,val);
+        LayoutParams left=new LayoutParams(0,-2,0.44f);left.rightMargin=ui.dp(8);
+        r.addView(key,left);r.addView(val,new LayoutParams(0,-2,0.56f));ui.full(parent,r);
     }
     private void setModel(CameraModel next){
-        model=next;draft=drafts.load(next);rendered=false;
+        loading=true;model=next;draft=drafts.load(next);editorHost.removeAllViews();
+        editor=new ProgramEditor(activity,ui,draft.program,state,p->{
+            if(loading)return;
+            saveDraft();update();
+        });
+        ui.full(editorHost,editor);
+        assumedMb.setText(java.math.BigDecimal.valueOf(draft.mb).stripTrailingZeros().toPlainString());
+        manualGuide.setVisibility(model==CameraModel.LAMAX?VISIBLE:GONE);
+        loading=false;rendered=false;
+    }
+    private double manualMb(){
+        try{
+            double d=Double.parseDouble(assumedMb.getText().toString().trim());
+            return Double.isFinite(d)&&d>0&&d<=1000?d:Double.NaN;
+        }catch(RuntimeException e){return Double.NaN;}
+    }
+    private void saveDraft(){
+        AutonomousProgram p=editor.value();double mb=manualMb();
+        if(p!=null&&Double.isFinite(mb)){
+            String signature=p.id()+":"+mb;
+            if(!draft.saved||!signature.equals(draft.program.id()+":"+draft.mb))draft=drafts.save(p,mb);
+        }
     }
     void render(CameraModel next,boolean busy,boolean connected,String action){
-        if(next!=model)setModel(next);
         ProgramRepository.State snapshot=ProgramRepository.get();
-        if(snapshot.model!=model){
-            // A probe of the other camera is not a readback for this one.
-            return;
-        }
-        if(rendered&&state==snapshot&&this.busy==busy&&this.connected==connected&&activeOperation.equals(action))return;
-        this.state=snapshot;this.busy=busy;this.connected=connected;this.activeOperation=action;
+        if(snapshot.model!=next)return;
+        boolean change=state!=snapshot;
+        state=snapshot;
+        if(next!=model){setModel(next);change=true;}
+        PhotoSampleStore.Result attempt=PhotoSampleStore.lastAttempt();
+        if(rendered&&!change&&this.busy==busy&&this.connected==connected&&activeOperation.equals(action)&&previousAttempt==attempt)return;
+        this.busy=busy;this.connected=connected;this.activeOperation=action;previousAttempt=attempt;
+        if(change){loading=true;editor.cameraChanged(state);loading=false;saveDraft();}
         update();
     }
-    private void update(){
-        if(state==null||state.model!=model)state=ProgramRepository.get();
-        if(state.model!=model)return;
-        rendered=true;
-        overview=ProgramOverview.from(model,state,draft.program,connected);
-        installed.setText(overview.installed);
-        installed.setTextColor(overview.installedVerified&&(model==CameraModel.YI||
-            state.nativeState!=null&&state.nativeState.running())?Ui.SUCCESS:Ui.INK);
-        AutonomousProgram p=state.program;
-        actualCadence.setVisibility(p==null?GONE:VISIBLE);
-        actualKind.setVisibility(p==null?GONE:VISIBLE);
-        actualFields.setVisibility(p==null?GONE:VISIBLE);
-        if(p!=null){
-            actualCadence.setText(ProgramOverview.cadence(p));
-            actualKind.setText(model==CameraModel.LAMAX?"Duration: "+state.actual.getOrDefault("duration","Not reported"):ProgramOverview.pattern(p));
-            actualSpacing.set(ProgramOverview.spacing(p));actualSpacing.visible(p.mode!=AutonomousProgram.Mode.CONTINUOUS);
-            actualResolution.set(ProgramOverview.resolution(p));
-        }
-        boot.setText(overview.boot);capture.setText(overview.activity);
-        capture.setTextColor(overview.installedVerified&&state.activity==ProgramRepository.Activity.NEW_PHOTOS?Ui.SUCCESS:Ui.INK);
-        String check=state.readAt==0?"Not read yet":
-            "Last check "+new java.text.SimpleDateFormat("HH:mm",Locale.ROOT).format(new Date(state.readAt));
-        if(state.readAt>0&&!overview.fresh)check+=" · not current";
-        if(!state.error.isEmpty())check+=" · check failed";
-        lastRead.setText(check);
-        boolean reading="PROGRAM_CHECK".equals(activeOperation)||"PROBE".equals(activeOperation);
-        boolean installing="PROGRAM_INSTALL".equals(activeOperation);
-        boolean starting="LAMAX_START".equals(activeOperation),stopping="LAMAX_STOP".equals(activeOperation);
-        String status=installing?"Installing and checking the SD file…":starting?"Starting native time-lapse…":
-            stopping?"Stopping native time-lapse…":reading?"Reading camera…":busy?"Camera busy":"";
-        operation.setText(status);operation.setVisibility(status.isEmpty()?GONE:VISIBLE);
-        progress.setVisibility((reading||installing||starting||stopping)?VISIBLE:GONE);
-        read.setText(reading?"Checking…":"Check camera");read.setEnabled(!busy);
-        details.setEnabled(true);
-        boolean same=overview.matching&&overview.installedVerified;
-        desiredHeading.setText(same?"Program controls":model==CameraModel.LAMAX?"Time-lapse settings":"Program to install");
-        // When identical, the actual values are already visible above. Avoid
-        // showing the same four settings again.
-        draftFields.setVisibility(same?GONE:VISIBLE);
-        draftCadence.setText(ProgramOverview.cadence(draft.program));
-        draftKind.setText(ProgramOverview.pattern(draft.program));
-        draftSpacing.set(ProgramOverview.spacing(draft.program));draftSpacing.visible(draft.program.mode!=AutonomousProgram.Mode.CONTINUOUS);
-        draftResolution.set(ProgramOverview.resolution(draft.program));
-        draftLabel.setText(overview.matching?(overview.fresh?(model==CameraModel.LAMAX?"Matches camera settings":"Matches installed program"):"Matches last read"):
-            draft.saved?"Saved on phone only":"Default draft · not applied");
-        updateStorage();
-        edit.setEnabled(!busy);
-        // Keep a single install control. The check button above is the one
-        // prerequisite action, rather than a second identically acting button.
-        boolean needsRead=overview.action==ProgramOverview.Action.READ;
-        primary.setText(installing?"Installing…":starting?"Starting…":stopping?"Stopping…":
-            needsRead?(model==CameraModel.LAMAX?"Start time-lapse":"Install program"):overview.next);
-        primary.setEnabled(!busy&&!needsRead);
-        if(overview.action==ProgramOverview.Action.EDIT&&model==CameraModel.YI){
-            primary.setText("Install program");primary.setEnabled(false);
-        }
-        manualGuide.setVisibility(model==CameraModel.LAMAX&&overview.action!=ProgramOverview.Action.MANUAL_GUIDE?VISIBLE:GONE);
-        manualGuide.setEnabled(!busy);
-        help.setText(overview.reason);
-        help.setTextColor(!state.error.isEmpty()||overview.action==ProgramOverview.Action.EDIT?Ui.ERROR:Ui.MUTED);
-        if(!state.error.isEmpty())help.setText("Last camera operation failed. See Details.");
+    private static String captureDescription(AutonomousProgram p){
+        if(p==null)return "";
+        String cadence=ProgramOverview.cadence(p);
+        if(p.mode==AutonomousProgram.Mode.WINDOW)cadence+=" · "+ProgramOverview.spacing(p)+" apart";
+        if(p.mode==AutonomousProgram.Mode.BURST)cadence+=" · "+p.burst;
+        return cadence;
     }
-    private void updateStorage(){
-        double perDay=draft.program.count*86400.0/draft.program.periodSeconds*draft.mb/1000;
-        double days=draft.program.days(state.freeBytes,draft.mb);
-        String mb=java.math.BigDecimal.valueOf(draft.mb).stripTrailingZeros().toPlainString();
-        storage.setText(Double.isFinite(days)?String.format(Locale.ROOT,"%.1f days until full",days):"Free capacity not read");
-        storageDetail.setText(String.format(Locale.ROOT,"%.2f GB/day at %s MB/photo",perDay,mb)+
-            (Double.isFinite(days)?String.format(Locale.ROOT," · %.1f GB free",state.freeBytes/1e9):"")+
-            (state.freeBytes>=0&&!overview.fresh?" (last read)":""));
-        storage.setContentDescription(storage.getText()+", storage estimate only, excludes battery runtime");
+    private String scheduleEvidence(){
+        String value=state.actual.getOrDefault("daily_status","");
+        if(value.startsWith("fallback:"))return "Last script report: clock invalid, all-day fallback";
+        if("outside-window".equals(value))return "Last script report: outside capture hours";
+        if("scheduled-capture".equals(value))return "Last script report: inside capture hours";
+        return "";
+    }
+    private void update(){
+        if(loading||editor==null||state.model!=model)return;
+        rendered=true;
+        AutonomousProgram p=editor.value();
+        overview=ProgramOverview.from(model,state,p,connected);
+        installed.setText(overview.installed);
+        installed.setTextColor(overview.installedVerified?Ui.SUCCESS:Ui.INK);
+        AutonomousProgram actual=state.program;
+        actualProgram.setVisibility(actual==null?GONE:VISIBLE);
+        if(actual!=null)actualProgram.setText(actual.schedule.label()+"\n"+captureDescription(actual)+" · "+ProgramOverview.resolution(actual));
+        String script=scheduleEvidence();
+        actualStatus.setText(overview.activity+(script.isEmpty()?"":"\n"+script));
+        lastRead.setText(state.readAt==0?"Not checked":new java.text.SimpleDateFormat("'Checked' HH:mm",Locale.ROOT).format(new Date(state.readAt))+
+            (overview.fresh?"":" · last known state"));
+        read.setEnabled(!busy);editor.editable(!busy);assumedMb.setEnabled(!busy);manualGuide.setEnabled(!busy&&p!=null);
+        draftLabel.setText(p==null?"Fix the highlighted settings":overview.matching&&overview.fresh?"Matches camera settings":"Phone draft · not applied");
+        boolean measuring="PHOTO_SIZE_TEST".equals(activeOperation);
+        String status=measuring?"Taking and measuring one photo…":"PROGRAM_INSTALL".equals(activeOperation)?"Writing and verifying program…":
+            "LAMAX_START".equals(activeOperation)?"Starting camera capture…":"LAMAX_STOP".equals(activeOperation)?"Stopping camera capture…":
+            busy?"Checking / communicating with camera…":"";
+        progress.setVisibility(busy?VISIBLE:GONE);
+        preview.setText(p==null?"Program settings incomplete":p.schedule.label()+"\n"+captureDescription(p)+" · "+
+            (resolution(p).isEmpty()?"Current resolution":resolution(p)));
+        String next=overview.next;
+        if(p!=null&&overview.action==ProgramOverview.Action.INSTALL)next=p.schedule.scheduled()?"Install daily program":"Install continuous program";
+        if(overview.action==ProgramOverview.Action.EDIT)next="Check settings above";
+        primary.setText(busy?"Please wait…":next);
+        boolean allowed=overview.action!=ProgramOverview.Action.EDIT&&(p!=null||
+            overview.action==ProgramOverview.Action.READ||overview.action==ProgramOverview.Action.LAMAX_STOP);
+        primary.setEnabled(!busy&&allowed);
+        String reason=overview.reason;
+        if(p==null&&overview.action!=ProgramOverview.Action.READ&&overview.action!=ProgramOverview.Action.LAMAX_STOP)
+            reason="Fix the highlighted settings before applying.";
+        help.setText(busy?status:!state.error.isEmpty()?"Last camera operation failed. See Details.":reason);
+        help.setTextColor(!state.error.isEmpty()||overview.action==ProgramOverview.Action.EDIT?Ui.ERROR:Ui.MUTED);
+        updateStorage(p,measuring);
+    }
+    private String resolution(AutonomousProgram p){
+        return p==null?"":p.resolution.isEmpty()?state.actual.getOrDefault("photo_size",""):p.resolution;
+    }
+    private void updateStorage(AutonomousProgram p,boolean measuring){
+        PhotoSampleStore.Result sample=samples.load(model);
+        String quality=state.actual.getOrDefault("photo_quality","");
+        // Network handles can change after reconnection. A previous real JPEG
+        // is still useful as an estimate at the same resolution, but not proof
+        // of the current camera's settings. Never use a known quality mismatch.
+        boolean matching=sample!=null&&p!=null&&sample.sample.resolution.equals(resolution(p))&&
+            (quality.isEmpty()||sample.sample.quality.equals(quality));
+        boolean currentSample=matching&&overview.fresh&&sample.source.equals(state.source)&&sample.sample.matches(resolution(p),quality);
+        double mb=matching?sample.sample.megabytes():manualMb();
+        sampleLabel.setText(matching?String.format(Locale.ROOT,"%.2f MB/photo · %s",mb,currentSample?"measured (1 JPEG)":"previous JPEG test"):
+            sample!=null?String.format(Locale.ROOT,"Last test: %.2f MB · %s (not used)",sample.sample.megabytes(),sample.sample.resolution):"No measured JPEG yet");
+        if(matching)sampleLabel.setText(sampleLabel.getText()+"\n"+sample.sample.resolution+" · "+
+            new java.text.SimpleDateFormat("dd MMM HH:mm",Locale.ROOT).format(new Date(sample.sample.timestamp)));
+        assumedMb.setEnabled(!busy&&!matching);
+        boolean idle=false;
+        if(model==CameraModel.YI){
+            try{CameraMaintenance.requireIdle(state.actual);idle=state.installed==ProgramRepository.Installed.ABSENT;}
+            catch(Exception ignored){}
+        }else idle=state.nativeState!=null&&state.nativeState.canShoot;
+        boolean sizeAllowed=p!=null&&!resolution(p).isEmpty()&&
+            (p.resolution.isEmpty()||resolution(p).equals(state.actual.getOrDefault("photo_size",""))||
+             state.options.getOrDefault("photo_size",Collections.emptyList()).contains(resolution(p)));
+        test.setText(measuring?"Measuring JPEG…":"Test photo size");
+        test.setEnabled(!busy&&overview.fresh&&idle&&sizeAllowed);
+        PhotoSampleStore.Result attempt=PhotoSampleStore.lastAttempt();
+        String message=measuring?"One new JPEG will be left on the SD card.":
+            !overview.fresh?"Check camera to enable a real photo test.":
+            !idle?model==CameraModel.YI?"Power off and remove any startup program; camera must be idle.":"Stop capture and check camera before testing.":
+            !sizeAllowed?"Select an available resolution.":"Takes one photo and restores settings. The test JPEG stays on SD.";
+        if(attempt!=null&&attempt.model==model&&!attempt.error.isEmpty()&&!measuring){
+            message="Last test failed: "+attempt.error;
+        }
+        sampleError.setText(message);
+        sampleError.setTextColor(attempt!=null&&attempt.model==model&&!attempt.error.isEmpty()&&!measuring?Ui.ERROR:Ui.MUTED);
+        if(p==null||!Double.isFinite(mb)){
+            storage.setText("Estimate unavailable");storageDetail.setText("Enter valid program settings and photo size.");return;
+        }
+        double daily=p.photosPerDay()*mb/1000;
+        double days=p.days(state.freeBytes,mb);
+        storage.setText(Double.isFinite(days)?String.format(Locale.ROOT,"~%.1f days until full",days):"Free capacity not checked");
+        String detail=String.format(Locale.ROOT,"~%,.0f photos/day · %.2f GB/day\nAt %.2f MB/photo (%s)",p.photosPerDay(),daily,mb,matching?(currentSample?"measured":"previous test"):"assumed");
+        if(p.schedule.scheduled()){
+            double fallback=p.count*86400.0/p.periodSeconds*mb/1000;
+            detail+=String.format(Locale.ROOT,"\nClock fallback: %.2f GB/day",fallback);
+            if(state.freeBytes>=0)detail+=String.format(Locale.ROOT," (~%.1f days)",state.freeBytes/(fallback*1e9));
+        }
+        storageDetail.setText(detail+"\nJPEG size varies with the scene. Battery life excluded.");
     }
     private void read(){
         try{activity.requestProgram(activity.cameraRequest("PROGRAM_CHECK"));}
         catch(Exception e){alert("Cannot check camera",e.getMessage());}
     }
-    private void edit(){
-        final CameraModel editing=model;
-        ProgramEditor.show(activity,ui,draft,state,value->{
-            // The editor is modal, but still refuse a save against a different profile.
-            if(editing!=model)return;
-            draft=drafts.save(value.program,value.mb);state=ProgramRepository.get();update();
-        });
+    private void testPhoto(){
+        AutonomousProgram p=editor.value();
+        if(p==null||!test.isEnabled())return;
+        final String size=resolution(p),source=state.source;
+        new AlertDialog.Builder(activity).setTitle("Measure actual JPEG size?")
+            .setMessage("Take one photo at "+size+". The JPEG stays on the SD card. Previous camera settings are restored.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Take test photo",(d,w)->{
+                try{activity.requestProgram(activity.cameraRequest("PHOTO_SIZE_TEST").putExtra("resolution",size).putExtra("expected_source",source));}
+                catch(Exception e){alert("Cannot test photo size",e.getMessage());}
+            }).show();
     }
     private void primary(){
         if(busy||overview==null)return;
@@ -204,14 +267,14 @@ final class ProgramPanel extends LinearLayout {
             case MANUAL_GUIDE:showLamaxSetup();break;
             case LAMAX_START:confirmLamax(true);break;
             case LAMAX_STOP:confirmLamax(false);break;
-            case EDIT:edit();break;
             case READ:read();break;
+            default:break;
         }
     }
     private void confirmLamax(boolean start){
         final String source=state.source;
-        final AutonomousProgram p=draft.program;
-        if(source.isEmpty())return;
+        final AutonomousProgram p=editor.value();
+        if(source.isEmpty()||(start&&p==null))return;
         new AlertDialog.Builder(activity).setTitle(start?"Start camera time-lapse?":"Stop camera time-lapse?")
             .setMessage(start?ProgramOverview.cadence(p)+" · "+ProgramOverview.resolution(p)+
                 "\nUnlimited duration. The camera performs capture. Verify photos after disconnecting.":
@@ -219,8 +282,8 @@ final class ProgramPanel extends LinearLayout {
             .setNegativeButton("Cancel",null).setPositiveButton(start?"Start":"Stop",(d,w)->{
                 try{
                     activity.requestProgram(activity.cameraRequest(start?"LAMAX_START":"LAMAX_STOP")
-                        .putExtra("expected_source",source).putExtra("program_period",p.periodSeconds)
-                        .putExtra("resolution",p.resolution));
+                        .putExtra("expected_source",source).putExtra("program_period",(p==null?20:p.periodSeconds))
+                        .putExtra("resolution",p==null?"":p.resolution));
                 }catch(Exception e){alert("Camera command failed",e.getMessage());}
             }).show();
     }
@@ -230,10 +293,17 @@ final class ProgramPanel extends LinearLayout {
         if(p==null||source.isEmpty())return;
         LinearLayout box=dialogBody();
         label(box,ProgramOverview.cadence(p),20,Ui.INK,true);
-        row(box,"Photo spacing",ProgramOverview.spacing(p));row(box,"Resolution",ProgramOverview.resolution(p));
+        row(box,"When",p.schedule.label());
+        if(p.mode!=AutonomousProgram.Mode.CONTINUOUS)row(box,"Photo spacing",ProgramOverview.spacing(p));
+        row(box,"Resolution",ProgramOverview.resolution(p));
         row(box,"Starts","Next power-on");
         ui.gap(box,10);
-        label(box,"The app writes a startup file and changes the camera's boot settings.",14,Ui.MUTED,false);
+        label(box,"The app writes the startup program to SD and verifies it.",14,Ui.MUTED,false);
+        if(p.schedule.scheduled()){
+            row(box,"Outside windows","No new groups");
+            row(box,"Invalid clock","Capture all day");
+            label(box,"Experimental daily scheduling. Groups may finish after a window ends. Clock sync uses phone local time; no automatic daylight-saving adjustment.",14,Ui.MUTED,false);
+        }
         ui.gap(box,8);label(box,"Test without the phone before leaving it unattended.",14,Ui.INK,true);
         if(p.mode==AutonomousProgram.Mode.WINDOW)label(box,"Exact frame count is not yet verified.",13,Ui.MUTED,false);
         new AlertDialog.Builder(activity).setTitle("Install on camera?").setView(wrap(box))
@@ -242,7 +312,7 @@ final class ProgramPanel extends LinearLayout {
                     activity.requestProgram(activity.cameraRequest("PROGRAM_INSTALL").putExtra("program_mode",p.mode.name())
                         .putExtra("program_count",p.count).putExtra("program_gap",p.gapMs)
                         .putExtra("program_period",p.periodSeconds).putExtra("resolution",p.resolution)
-                        .putExtra("program_burst",p.burst).putExtra("expected_source",source));
+                        .putExtra("program_burst",p.burst).putExtra("daily_windows",p.schedule.encode()).putExtra("expected_source",source));
                 }catch(Exception e){alert("Installation failed",e.getMessage());}
             }).show();
     }
@@ -277,7 +347,8 @@ final class ProgramPanel extends LinearLayout {
         new AlertDialog.Builder(activity).setTitle("Change installed program").setView(wrap(box)).setPositiveButton("Close",null).show();
     }
     private void showLamaxSetup(){
-        AutonomousProgram p=draft.program;
+        AutonomousProgram p=editor.value();
+        if(p==null)return;
         LinearLayout box=dialogBody();
         step(box,1,"Open camera settings","Set Time-lapse to ON. Set Photo interval to "+p.periodSeconds+" s.");
         step(box,2,"Set photo resolution",p.resolution.isEmpty()?"Keep the current photo resolution.":p.resolution);
@@ -300,6 +371,8 @@ final class ProgramPanel extends LinearLayout {
         if(state.readAt>0)row(box,"Last check",new java.text.SimpleDateFormat("HH:mm:ss",Locale.ROOT).format(new Date(state.readAt)));
         if(state.photoCount>=0)row(box,"JPEGs on SD",Long.toString(state.photoCount));
         if(!state.checkpoint.isEmpty())row(box,"Script checkpoint",state.checkpoint);
+        if(state.actual.containsKey("camera_clock"))row(box,"Camera clock",state.actual.get("camera_clock"));
+        if(state.actual.containsKey("daily_status"))row(box,"Schedule last reported",state.actual.get("daily_status"));
         if(state.freeBytes>=0)row(box,"Reported free",String.format(Locale.ROOT,"%.2f GB",state.freeBytes/1e9));
         ui.gap(box,8);label(box,state.execution,14,Ui.MUTED,false);
         if(!state.error.isEmpty()){ui.gap(box,8);label(box,state.error,14,Ui.ERROR,false);}

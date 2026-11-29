@@ -24,8 +24,12 @@ public final class YiProgramStore {
         public final AutonomousProgram program;
         public final String checkpoint;
         public final boolean settingsMatch;
+        public final String scheduleStatus;
         Inspection(boolean present,AutonomousProgram program,String checkpoint,boolean settingsMatch){
-            this.present=present;this.program=program;this.checkpoint=checkpoint;this.settingsMatch=settingsMatch;
+            this(present,program,checkpoint,settingsMatch,"");
+        }
+        Inspection(boolean present,AutonomousProgram program,String checkpoint,boolean settingsMatch,String scheduleStatus){
+            this.present=present;this.program=program;this.checkpoint=checkpoint;this.settingsMatch=settingsMatch;this.scheduleStatus=scheduleStatus;
         }
     }
     private void check()throws IOException{if(stop.stopped())throw new InterruptedIOException("Cancelled");}
@@ -39,7 +43,8 @@ public final class YiProgramStore {
             Iterator<String> keys=row.keys();
             while(keys.hasNext()){
                 String name=keys.next();
-                if(!AutonomousProgram.FILE.equalsIgnoreCase(name)&&!AutonomousProgram.HEARTBEAT.equalsIgnoreCase(name))continue;
+                if(!AutonomousProgram.FILE.equalsIgnoreCase(name)&&!AutonomousProgram.HEARTBEAT.equalsIgnoreCase(name)&&
+                   !name.toUpperCase(Locale.ROOT).matches("[ANCS][0-9A-F]{7}\\.(SH|ASH|DAT|TXT)"))continue;
                 Matcher m=SIZE.matcher(row.optString(name).trim());
                 int size=-1;
                 if(m.matches())try{size=Integer.parseInt(m.group(1));}catch(Exception ignored){}
@@ -71,15 +76,17 @@ public final class YiProgramStore {
         byte[] digest=MessageDigest.getInstance("MD5").digest(value);
         StringBuilder result=new StringBuilder();for(byte b:digest)result.append(String.format(Locale.ROOT,"%02x",b&255));return result.toString();
     }
-    private void write(byte[] content)throws Exception{
-        if(content.length<1||content.length>LIMIT||AutonomousProgram.parse(content)==null)
+    private void write(AutonomousProgram program,String name,byte[] content)throws Exception{
+        byte[] expected=program.bundle().get(name);
+        if(content.length<1||content.length>LIMIT||expected==null||!Arrays.equals(content,expected)||
+           (AutonomousProgram.FILE.equals(name)&&AutonomousProgram.parse(content)==null))
             throw new IOException("Not a generated camera program");
         check();
         final boolean[] complete={false};
         client.setListener(event->{if(event.optInt("msg_id")==7&&"put_file_complete".equals(event.optString("type")))complete[0]=true;});
         try(Socket s=data.open()){
             s.setSoTimeout(5000);
-            client.fileCommand(1286,AutonomousProgram.FILE,new JSONObject().put("offset",0)
+            client.fileCommand(1286,name,new JSONObject().put("offset",0)
                 .put("size",content.length).put("md5sum",md5(content)),5000);
             // Once the upload is accepted, finish this small transfer before cancellation.
             OutputStream out=s.getOutputStream();out.write(content);out.flush();
@@ -94,6 +101,14 @@ public final class YiProgramStore {
         if(size<=0||size>LIMIT)return new Inspection(true,null,"",false);
         AutonomousProgram p=AutonomousProgram.parse(read(AutonomousProgram.FILE,size));
         if(p==null)return new Inspection(true,null,"",false);
+        // Verify all executable companions. A missing or altered helper must
+        // never be described as a verified installed program.
+        for(Map.Entry<String,byte[]> part:p.bundle().entrySet()){
+            if(AutonomousProgram.FILE.equals(part.getKey()))continue;
+            Integer n=files.get(part.getKey().toLowerCase(Locale.ROOT));
+            if(n==null||n!=part.getValue().length||!Arrays.equals(read(part.getKey(),n),part.getValue()))
+                return new Inspection(true,null,"",false);
+        }
         boolean matches=false;
         try{matches=p.requiredSettings(options).entrySet().stream().allMatch(e->e.getValue().equals(actual.get(e.getKey())));}
         catch(IllegalArgumentException ignored){}
@@ -102,9 +117,18 @@ public final class YiProgramStore {
         if(markerSize!=null&&markerSize>0&&markerSize<128)try{
             String marker=new String(read(AutonomousProgram.HEARTBEAT,markerSize),java.nio.charset.StandardCharsets.UTF_8).trim();
             String[] lines=marker.split("\\s+");
-            if(lines.length==2&&p.id().equals(lines[0])&&lines[1].matches("\\d{1,12}"))checkpoint=lines[1];
+            if(lines.length==2&&p.runtimeId().equals(lines[0])&&lines[1].matches("\\d{1,12}"))checkpoint=lines[1];
         }catch(Exception ignored){}
-        return new Inspection(true,p,checkpoint,matches);
+        String scheduleStatus="";
+        if(p.schedule.scheduled()){
+            String name=YiDailyScript.status(p);
+            Integer n=files.get(name.toLowerCase(Locale.ROOT));
+            if(n!=null&&n>0&&n<=128)try{
+                String value=new String(read(name,n),java.nio.charset.StandardCharsets.UTF_8).trim();
+                if(value.matches("scheduled-capture|outside-window|fallback:[a-z-]{1,48}"))scheduleStatus=value;
+            }catch(Exception ignored){}
+        }
+        return new Inspection(true,p,checkpoint,matches,scheduleStatus);
     }
     public Inspection install(AutonomousProgram p,Map<String,String> actual,Map<String,List<String>> options)throws Exception{
         if(p.model!=CameraModel.YI)throw new IOException("No verified Lamax startup script mechanism");
@@ -112,10 +136,20 @@ public final class YiProgramStore {
         if(!"insert".equals(actual.get("sd_card_status"))||!"no-need".equals(actual.get("sdcard_need_format")))
             throw new IOException("Confirm a formatted SD card before installing a program");
         Map<String,String> required=p.requiredSettings(options);
+        Map<String,byte[]> bundle=p.bundle();
         Inspection old=inspect(actual,options);
         if(old.present){
-            if(old.program!=null&&old.program.id().equals(p.id())&&old.settingsMatch)return old;
+            if(old.program!=null&&Arrays.equals(old.program.script(),p.script())&&old.settingsMatch)return old;
             throw new IOException("An existing autoexec.ash is present. Power off, back it up and remove it before changing the program.");
+        }
+        // Never overwrite unknown companions. Reuse an exact, previously
+        // uploaded companion only. Upload the actual boot file last.
+        Map<String,Integer> existing=listing();
+        for(Map.Entry<String,byte[]> part:bundle.entrySet()){
+            if(AutonomousProgram.FILE.equals(part.getKey()))continue;
+            Integer n=existing.get(part.getKey().toLowerCase(Locale.ROOT));
+            if(n!=null&&(n!=part.getValue().length||!Arrays.equals(read(part.getKey(),n),part.getValue())))
+                throw new IOException("A generated companion filename is already in use: "+part.getKey());
         }
         Map<String,String> previous=new LinkedHashMap<>();
         boolean uploadAttempted=false;
@@ -133,10 +167,27 @@ public final class YiProgramStore {
                 // Recheck the root before writing, so a newly added script is not overwritten.
                 if(listing().containsKey(AutonomousProgram.FILE.toLowerCase(Locale.ROOT)))
                     throw new IOException("Startup script appeared during installation; not overwritten");
-                uploadAttempted=true;write(p.script());
+                for(Map.Entry<String,byte[]> part:bundle.entrySet()){
+                    String name=part.getKey();
+                    Map<String,Integer> before=listing();
+                    if(before.containsKey(AutonomousProgram.FILE.toLowerCase(Locale.ROOT)))
+                        throw new IOException("Startup script appeared during installation; not overwritten");
+                    Integer n=before.get(name.toLowerCase(Locale.ROOT));
+                    if(n!=null){
+                        if(n!=part.getValue().length||!Arrays.equals(read(name,n),part.getValue()))
+                            throw new IOException("Companion changed: "+name);
+                    }else{
+                        if(AutonomousProgram.FILE.equals(name))uploadAttempted=true;
+                        write(p,name,part.getValue());
+                        Integer uploaded=listing().get(name.toLowerCase(Locale.ROOT));
+                        if(uploaded==null||uploaded!=part.getValue().length||
+                           !Arrays.equals(read(name,uploaded),part.getValue()))
+                            throw new IOException("Upload readback did not match: "+name);
+                    }
+                }
             }
             Inspection result=inspect(client.settings(),options);
-            if(result.program==null||!result.program.id().equals(p.id())||!result.settingsMatch)
+            if(result.program==null||!Arrays.equals(result.program.script(),p.script())||!result.settingsMatch)
                 throw new IOException("Startup program readback did not match");
             return result;
         }catch(Exception e){

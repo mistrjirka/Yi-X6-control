@@ -38,6 +38,15 @@ public final class LamaxProtocolProbe {
                     if(camera.read().running())throw new AssertionError("Unexpected active mode");break;
                 case "empty":
                     reject(()->camera.start(draft));break;
+                case "sample":
+                    PhotoSizeSample sample=camera.measurePhoto("4000x3000",()->false,m->{});
+                    if(sample.bytes!=14||!sample.resolution.equals("4000x3000")||
+                        !camera.read().resolution.equals("2560x1920"))throw new AssertionError("Incorrect measurement/restore");
+                    break;
+                case "sample-busy":
+                    reject(()->camera.measurePhoto("4000x3000",()->false,m->{}));break;
+                case "sample-unsupported":
+                    reject(()->camera.measurePhoto("9000x9000",()->false,m->{}));break;
                 case "single":
                     camera.takePhoto(()->false);break;
                 case "no-photo":

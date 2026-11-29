@@ -13,11 +13,28 @@ public final class AutonomousProgram {
     public final Mode mode;
     public final int count,gapMs,periodSeconds;
     public final String resolution,burst;
+    final DailySchedule schedule;
+    final String clockFloor;
     public static final String FILE="autoexec.ash", HEARTBEAT="ACTIONCAM.RUN";
     private static final String MAGIC="# ActionCameraControl autonomous v1 ";
+    private static final String MAGIC2="# ActionCameraControl autonomous v2 ";
     private static final Set<Integer> LAMAX_INTERVALS=new HashSet<>(Arrays.asList(2,3,5,10,20,30,60));
     private static final Set<Integer> YI_GAPS=new HashSet<>(Arrays.asList(500,1000,2000,5000,10000,30000,60000));
     public AutonomousProgram(CameraModel model,Mode mode,int count,int gapMs,int periodSeconds,String resolution,String burst){
+        this(model,mode,count,gapMs,periodSeconds,resolution,burst,DailySchedule.ALL_DAY,"");
+    }
+    AutonomousProgram(CameraModel model,Mode mode,int count,int gapMs,int periodSeconds,String resolution,String burst,
+                      DailySchedule schedule,String clockFloor){
+        this.schedule=Objects.requireNonNull(schedule);
+        this.clockFloor=Objects.requireNonNull(clockFloor);
+        if(!clockFloor.isEmpty())try{
+            if(!clockFloor.matches("[0-9]{14}"))throw new IllegalArgumentException();
+            java.time.LocalDateTime.parse(clockFloor,YiClock.FLOOR);
+        }catch(RuntimeException e){throw new IllegalArgumentException("Invalid clock anchor");}
+        if(schedule.scheduled()&&model!=CameraModel.YI)throw new IllegalArgumentException("Daily windows are unavailable on Lamax.");
+        if(!schedule.scheduled()&&!clockFloor.isEmpty())throw new IllegalArgumentException("Unexpected clock anchor");
+        if(schedule.scheduled()&&mode==Mode.CONTINUOUS&&periodSeconds<10)
+            throw new IllegalArgumentException("Daily single-photo capture needs at least 10 seconds between photos.");
         this.model=Objects.requireNonNull(model);this.mode=Objects.requireNonNull(mode);
         this.count=count;this.gapMs=gapMs;this.periodSeconds=periodSeconds;
         this.resolution=resolution==null?"":resolution;this.burst=burst==null?"":burst;
@@ -35,7 +52,7 @@ public final class AutonomousProgram {
             if(burstCount(this.burst)!=count||count<2||gapMs!=0||periodSeconds<10)
                 throw new IllegalArgumentException("Choose a camera-supported burst and a period of at least 10 seconds");
         }else{
-            if(count!=1||gapMs!=periodSeconds*1000||!YI_GAPS.contains(gapMs))
+            if(count!=1||gapMs!=periodSeconds*1000||(!schedule.scheduled()&&!YI_GAPS.contains(gapMs)))
                 throw new IllegalArgumentException("Choose a supported continuous photo interval");
         }
     }
@@ -58,8 +75,15 @@ public final class AutonomousProgram {
             "Target "+count+" photos, "+timing+" s apart, every ~"+periodSeconds+" s";
         return base+(resolution.isEmpty()?" · current resolution":" · "+resolution);
     }
+    AutonomousProgram withResolution(String size){
+        return new AutonomousProgram(model,mode,count,gapMs,periodSeconds,size,burst,schedule,clockFloor);
+    }
+    AutonomousProgram withClockFloor(String floor){
+        return new AutonomousProgram(model,mode,count,gapMs,periodSeconds,resolution,burst,schedule,floor);
+    }
     private String canonical(){
-        return model.name()+"|"+mode.name()+"|"+count+"|"+gapMs+"|"+periodSeconds+"|"+resolution+"|"+burst;
+        String base=model.name()+"|"+mode.name()+"|"+count+"|"+gapMs+"|"+periodSeconds+"|"+resolution+"|"+burst;
+        return schedule.scheduled()?base+"|"+schedule.encode():base;
     }
     public String id(){
         try{
@@ -67,8 +91,10 @@ public final class AutonomousProgram {
             StringBuilder id=new StringBuilder();for(int i=0;i<8;i++)id.append(String.format(Locale.ROOT,"%02x",digest[i]&255));return id.toString();
         }catch(Exception e){throw new IllegalStateException(e);}
     }
+    String runtimeId(){return schedule.scheduled()?id()+"-"+clockFloor:id();}
     public byte[] script(){
         if(model!=CameraModel.YI)throw new IllegalArgumentException("Lamax startup script support is not established");
+        if(schedule.scheduled())return YiDailyScript.bundle(this).get(FILE);
         String meta=Base64.getUrlEncoder().withoutPadding().encodeToString(canonical().getBytes(StandardCharsets.UTF_8));
         String mark="lu_util exec 'echo "+id()+" > /tmp/fuse_d/"+HEARTBEAT+"; date +%s >> /tmp/fuse_d/"+HEARTBEAT+"'";
         StringBuilder text=new StringBuilder(MAGIC).append(meta).append("\n# Camera mode and resolution must match the verified boot settings.\nsleep 10\n");
@@ -92,12 +118,15 @@ public final class AutonomousProgram {
         try{
             String text=new String(file,StandardCharsets.UTF_8);
             int end=text.indexOf('\n');
-            if(end<0||!text.startsWith(MAGIC))return null;
-            String value=new String(Base64.getUrlDecoder().decode(text.substring(MAGIC.length(),end)),StandardCharsets.UTF_8);
+            boolean daily=text.startsWith(MAGIC2);
+            String magic=daily?MAGIC2:MAGIC;
+            if(end<0||!text.startsWith(magic))return null;
+            String value=new String(Base64.getUrlDecoder().decode(text.substring(magic.length(),end)),StandardCharsets.UTF_8);
             String[] parts=value.split("\\|",-1);
-            if(parts.length!=7)return null;
+            if(parts.length!=(daily?9:7))return null;
             AutonomousProgram p=new AutonomousProgram(CameraModel.valueOf(parts[0]),Mode.valueOf(parts[1]),
-                Integer.parseInt(parts[2]),Integer.parseInt(parts[3]),Integer.parseInt(parts[4]),parts[5],parts[6]);
+                Integer.parseInt(parts[2]),Integer.parseInt(parts[3]),Integer.parseInt(parts[4]),parts[5],parts[6],
+                daily?DailySchedule.parse(parts[7]):DailySchedule.ALL_DAY,daily?parts[8]:"");
             return Arrays.equals(file,p.script())?p:null;
         }catch(Exception e){return null;}
     }
@@ -105,10 +134,12 @@ public final class AutonomousProgram {
         if(model!=CameraModel.YI)throw new IllegalArgumentException("No verified Lamax setting-write protocol");
         LinkedHashMap<String,String> result=new LinkedHashMap<>();
         result.put("system_default_mode","capture");
-        result.put("capture_default_mode",mode==Mode.BURST?"burst quality":"precise quality cont.");
+        result.put("capture_default_mode",mode==Mode.BURST?"burst quality":
+            schedule.scheduled()&&mode==Mode.CONTINUOUS?"precise quality":"precise quality cont.");
         result.put("auto_power_off","off");
         if(mode==Mode.BURST)result.put("burst_capture_number",burst);
-        else result.put("precise_cont_time",intervalOption(gapMs,options.getOrDefault("precise_cont_time",Collections.emptyList())));
+        else if(!(schedule.scheduled()&&mode==Mode.CONTINUOUS))
+            result.put("precise_cont_time",intervalOption(gapMs,options.getOrDefault("precise_cont_time",Collections.emptyList())));
         if(!resolution.isEmpty())result.put("photo_size",resolution);
         for(Map.Entry<String,String> e:result.entrySet()){
             List<String> list=options.get(e.getKey());
@@ -116,9 +147,15 @@ public final class AutonomousProgram {
         }
         return result;
     }
+    Map<String,byte[]> bundle(){
+        return schedule.scheduled()?YiDailyScript.bundle(this):Collections.singletonMap(FILE,script());
+    }
+    String dailyMetadata(){return MAGIC2+Base64.getUrlEncoder().withoutPadding()
+        .encodeToString((canonical()+"|"+clockFloor).getBytes(StandardCharsets.UTF_8));}
+    double photosPerDay(){return count*schedule.activeMinutes*60.0/periodSeconds;}
     /** Storage estimate, not a measured runtime. MB uses decimal units. */
     public double days(long freeBytes,double mb){
         if(freeBytes<0||!Double.isFinite(mb)||mb<=0)return Double.NaN;
-        return freeBytes/(mb*1000000.0*count)*periodSeconds/86400.0;
+        return freeBytes/(mb*1000000.0*photosPerDay());
     }
 }

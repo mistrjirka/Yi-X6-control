@@ -89,8 +89,10 @@ final class ProgramRepository {
                 }
             }
         }
+        Map<String,String> observed=new LinkedHashMap<>(actual);
+        if(!inspection.scheduleStatus.isEmpty())observed.put("daily_status",inspection.scheduleStatus);
         state=new State(model,installed,inspection.program,inspection.settingsMatch,inspection.checkpoint,evidence,"",source,
-            freeBytes,System.currentTimeMillis(),photos,actual,options,activity,newPhotos);
+            freeBytes,System.currentTimeMillis(),photos,observed,options,activity,newPhotos);
     }
     static synchronized void lamax(String source,long freeBytes,Map<String,String> reported){
         lamax(source,freeBytes,reported,null,-1);

@@ -81,7 +81,7 @@ public final class CaptureService extends Service {
             .setContentTitle("Action Camera Control").setContentText(detail)
             .setSmallIcon(android.R.drawable.ic_menu_camera).setOngoing(true)
             .setContentIntent(open);
-        if(!"FORMAT".equals(mode)&&!"PROGRAM_INSTALL".equals(mode))builder.addAction(new Notification.Action.Builder(
+        if(!"FORMAT".equals(mode)&&!"PROGRAM_INSTALL".equals(mode)&&!LamaxBackend.accepts(mode))builder.addAction(new Notification.Action.Builder(
                 android.R.drawable.ic_media_pause,"Stop",stop).build());
         return builder.build();
     }
@@ -93,6 +93,7 @@ public final class CaptureService extends Service {
     @Override public int onStartCommand(Intent intent,int flags,int startId) {
         if(intent==null) { stopSelf(); return START_NOT_STICKY; }
         if("STOP".equals(intent.getAction())) {
+            if(LamaxBackend.accepts(mode)){log("Wait for the camera command result.");return START_NOT_STICKY;}
             if("PROGRAM_INSTALL".equals(mode)){log("Wait for verified startup-file installation before disconnecting.");return START_NOT_STICKY;}
             if("FORMAT".equals(mode)){log("Formatting cannot be interrupted safely. Wait for the result.");return START_NOT_STICKY;}
             cancel=true; stopping=true;
@@ -107,7 +108,8 @@ public final class CaptureService extends Service {
         final int manualPort=intent.getIntExtra("port",model.port);
         final boolean autoAddress=intent.getBooleanExtra("auto_address",true);
         final boolean format="FORMAT".equals(action),preview="PREVIEW".equals(action),files=isFileAction(action);
-        final boolean program=YiProgramActions.accepts(action);
+        final boolean nativeAction=LamaxBackend.accepts(action);
+        final boolean program=YiProgramActions.accepts(action)||nativeAction;
         final boolean single="SINGLE".equals(action);
         // No Android-owned repeated capture schedules, including old intents.
         if(!format&&!preview&&!files&&!program&&!single&&!"PROBE".equals(action)){
@@ -132,16 +134,41 @@ public final class CaptureService extends Service {
             try {
                 wake.acquire();
                 if(model==CameraModel.LAMAX){
-                    if(!"PROBE".equals(action)&&!"PROGRAM_CHECK".equals(action))
-                        throw new IOException("Lamax remote control is not verified. Configure native time-lapse on the camera.");
-                    LamaxBackend.Result result=LamaxBackend.probe(this,autoAddress?model.host:manualHost,
-                        autoAddress?model.port:manualPort,()->cancel,this::log);
-                    if(!result.source.equals(cameraSource))FileTransfers.invalidate();
-                    cameraHost=result.host;cameraPort=result.port;cameraSource=result.source;
-                    wifiKey=CameraDiscovery.key(this);cameraName=result.name;battery=result.battery;
-                    card=result.free>=0?"Reported by PTP":"Not reported";
-                    cardFree=result.free>=0?String.format(Locale.ROOT,"%.2f GB",result.free/1e9):"";
-                    checked=true;lastStatus="PTP/IP detected";
+                    if(format||"PROGRAM_INSTALL".equals(action)||"CAMERA_SETTING".equals(action))
+                        throw new IOException("This camera operation is not supported on Lamax");
+                    try(LamaxBackend.Connection c=LamaxBackend.connect(this,autoAddress?model.host:manualHost,
+                            autoAddress?model.port:manualPort,()->cancel,this::log)){
+                        String expected=intent.getStringExtra("expected_source");
+                        if(expected!=null&&!expected.equals(c.source))throw new IOException("Camera changed. Read the camera again.");
+                        if(!c.source.equals(cameraSource)){FileTransfers.invalidate();ProgramRepository.invalidate(model);}
+                        cameraHost=c.host;cameraPort=c.port;cameraSource=c.source;
+                        wifiKey=CameraDiscovery.key(this);cameraName=c.name;sessionNetwork=c.network;
+                        checked=true;lastStatus="PTP/IP connected";
+                        if(files){
+                            try(MediaAccess reader=c.media()){
+                                runFiles(reader,intent,c.source,()->cancel);
+                            }
+                        }else{
+                            if("LAMAX_START".equals(action)){
+                                int sec=intent.getIntExtra("program_period",20);
+                                AutonomousProgram p=new AutonomousProgram(model,AutonomousProgram.Mode.CONTINUOUS,1,
+                                    Math.multiplyExact(sec,1000),sec,intent.getStringExtra("resolution"),"");
+                                c.camera.start(p);
+                            }else if("LAMAX_STOP".equals(action))c.camera.stop();
+                            else if(single){
+                                c.camera.takePhoto(()->cancel);photosDone=1;lastResult="1 photo saved";
+                                FileTransfers.invalidate();
+                            }
+                            LamaxBackend.Status status=LamaxBackend.read(c,()->cancel,this::log);
+                            battery=status.battery;card=status.free>=0?"Reported by PTP":"Not reported";
+                            cardFree=status.free>=0?String.format(Locale.ROOT,"%.2f GB",status.free/1e9):"";
+                            if(preview&&!cancel){
+                                // RTSP only: do not switch camera mode or stop an active time-lapse.
+                                previewNetwork=c.network;previewReady=true;
+                                while(!cancel)Thread.sleep(150);
+                            }
+                        }
+                    }
                 }else try(CameraDiscovery.Connection connection=CameraDiscovery.resolve(this,autoAddress,manualHost,manualPort,()->cancel,this::log)){
                     if(cancel)throw new InterruptedIOException("Cancelled");
                     CameraDiscovery.Endpoint endpoint=connection.endpoint;
@@ -158,28 +185,38 @@ public final class CaptureService extends Service {
                     checked=true;cameraName=connection.session.settings.getOrDefault("hw_version","Yi Action");
                     log("Camera connected at "+host+":"+port);
                     final CaptureRunner.Connector connector=connection.session;
+                    if(nativeAction)throw new IOException("Native Lamax control is not a Yi operation");
                     if(program){
                         YiProgramActions.run(action,intent,connection.session,()->openDataSocket(endpoint.network,host),
                             source,()->cancel,this::log);
                     }else{
-                        // Never change mode, format or start preview while a startup file may be running.
-                        if(!"PROBE".equals(action)&&!"LIST_FILES".equals(action)&&connection.session.hasStartupFile(()->cancel)){
-                            ProgramRepository.markPresent(source);
-                            throw new IOException("Startup file present. Read Schedule. Power off and remove it before manual control.");
+                        // Read-only file commands are allowed during autonomous capture.
+                        // File transfers may use an existing server but never change mode in that case.
+                        boolean startupPresent=false;
+                        if(!"PROBE".equals(action)){
+                            try{
+                                startupPresent=connection.session.hasStartupFile(()->cancel);
+                                if(startupPresent)ProgramRepository.markPresent(source);
+                            }catch(YiClient.Rejected e){
+                                if(!files)throw e;
+                                startupPresent=true; // unknown: keep the file session read-only
+                                log("Cannot check startup file; attempting read-only browsing without changing capture.");
+                            }
                         }
+                        if(startupPresent&&!files)
+                            throw new IOException("Startup file present. Read Schedule. Power off and remove it before manual control.");
                         if(format){CameraMaintenance.format(connector,this::log);FileTransfers.invalidate();ProgramRepository.invalidate(model);}
-                        else if("LIST_FILES".equals(action))
-                            FileTransfers.list(connector,intent.getStringExtra("folder"),source,intent.getBooleanExtra("latest_folder",false),this::log);
-                        else if(files)
-                            FileTransfers.transfer(this,connector,()->sessionNetwork,host,port,intent,
-                                "PREVIEW_FILE".equals(action),()->cancel,this::log);
-                        else if(preview)CameraMaintenance.preview(connector,this::log,()->cancel,()->previewReady=true);
+                        else if(files){
+                            try(MediaAccess reader=new YiMediaAccess(connector,sessionNetwork,host,startupPresent,this::log)){
+                                runFiles(reader,intent,source,()->cancel);
+                            }
+                        }else if(preview)CameraMaintenance.preview(connector,this::log,()->cancel,()->previewReady=true);
                         else new CaptureRunner(connector,this::log,()->cancel).run(plan);
                     }
                 }
                 log(cancel?"Stopped":"Finished");
             } catch(Exception e) {
-                if(program||model==CameraModel.LAMAX)ProgramRepository.failed(model,e.getMessage());
+                if(program||"PROBE".equals(action)||preview)ProgramRepository.failed(model,e.getMessage());
                 CameraDiscovery.invalidate();
                 if(e instanceof IOException && (e.getMessage()==null||e.getMessage().contains("Cannot connect")||e.getMessage().contains("No accessible Wi-Fi")||
                     e.getMessage().contains("Join the Yi")||e.getMessage().contains("Connect to Wi-Fi")||
@@ -206,6 +243,11 @@ public final class CaptureService extends Service {
         },"camera-worker");
         worker.start();
         return START_NOT_STICKY;
+    }
+    private void runFiles(MediaAccess reader,Intent intent,String source,CaptureRunner.Stop stop)throws Exception{
+        if("LIST_FILES".equals(intent.getAction()))
+            FileTransfers.list(reader,intent.getStringExtra("folder"),source,intent.getBooleanExtra("latest_folder",false),stop,this::log);
+        else FileTransfers.transfer(this,reader,intent,"PREVIEW_FILE".equals(intent.getAction()),stop,this::log);
     }
     private static Socket openDataSocket(Network network,String host)throws IOException{
         Socket s=network.getSocketFactory().createSocket();

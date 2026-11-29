@@ -14,7 +14,11 @@ public enum CameraModel {
     public static CameraModel parse(String value){
         return "LAMAX".equals(value)?LAMAX:YI;
     }
-    public String previewUrl(String address){
-        return "rtsp://"+address+":554/"+(this==YI?"live":"MJPG?W=720&H=400&Q=50&BR=5000000/");
+    public String previewUrl(String address){return previewUrl(address,0);}
+    public String previewUrl(String address,int attempt){
+        String base="rtsp://"+address+":554/";
+        if(this==YI)return base+"live";
+        if(attempt>=4)return base+"H264?W=640&H=480&BR=2000000&FPS=30";
+        return base+"MJPG?W=720&H=400&Q=50&BR=5000000"+(attempt>=2?"/":"");
     }
 }

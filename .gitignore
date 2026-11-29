@@ -1,5 +1,5 @@
 /build/
-/tools/
+/tools
 /releases/
 __pycache__/
 *.pyc

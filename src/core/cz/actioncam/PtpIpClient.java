@@ -8,14 +8,14 @@ import java.util.*;
 
 /** Standard PTP/IP transport with the older iCatch-compatible initiator name.
  * One serialized command channel, one event channel, bounded data reads.
- * No vendor opcodes, property writes, deletion, formatting or firmware upload.
+ * Only explicitly scoped camera control writes; no delete, format or upload.
  */
 public final class PtpIpClient implements AutoCloseable {
     public interface Connector {Socket open()throws Exception;}
     public static final int GET_DEVICE_INFO=0x1001, OPEN_SESSION=0x1002, CLOSE_SESSION=0x1003,
         GET_STORAGE_IDS=0x1004, GET_STORAGE_INFO=0x1005, GET_HANDLES=0x1007,
         GET_OBJECT_INFO=0x1008, GET_OBJECT=0x1009, GET_THUMB=0x100A,
-        GET_PROP_DESC=0x1014, GET_PROP=0x1015;
+        GET_PROP_DESC=0x1014, GET_PROP=0x1015, SET_PROP=0x1016, INITIATE_CAPTURE=0x100E;
     private static final int OK=0x2001, MAX_PACKET=16*1024*1024, MAX_INFO=2*1024*1024;
     private Socket command,events;
     private DataInputStream input;
@@ -85,16 +85,26 @@ public final class PtpIpClient implements AutoCloseable {
         }catch(Exception e){p.close();throw e;}
     }
     /** Stream the data phase. The response and total byte count must both agree. */
-    private synchronized long operation(int opcode,OutputStream dest,long limit,CameraMedia.Cancel cancel,
-                                        CameraMedia.Progress progress,int... params)throws IOException{
+    private long operation(int opcode,OutputStream dest,long limit,CameraMedia.Cancel cancel,
+                           CameraMedia.Progress progress,int... params)throws IOException{
+        return transact(opcode,dest,limit,cancel,progress,null,params);
+    }
+    private synchronized long transact(int opcode,OutputStream dest,long limit,CameraMedia.Cancel cancel,
+                                        CameraMedia.Progress progress,byte[] outgoing,int... params)throws IOException{
         if(closed||broken)throw new IOException("PTP/IP session is closed");
         if(cancel.cancelled())throw new InterruptedIOException("Cancelled");
         int transaction=opcode==OPEN_SESSION?0:++tx;
         ByteBuffer req=le(10+4*params.length);
-        req.putInt(1).putShort((short)opcode).putInt(transaction);for(int x:params)req.putInt(x);
+        req.putInt(outgoing==null?1:2).putShort((short)opcode).putInt(transaction);for(int x:params)req.putInt(x);
         long total=0,announced=-1;boolean dataStarted=false,dataEnded=false;
         try{
             send(output,6,req.array());
+            if(outgoing!=null){
+                ByteBuffer start=le(12);start.putInt(transaction).putLong(outgoing.length);
+                send(output,9,start.array());
+                ByteBuffer end=le(4+outgoing.length);end.putInt(transaction).put(outgoing);
+                send(output,12,end.array());
+            }
             while(true){
                 if(cancel.cancelled())throw new InterruptedIOException("Cancelled");
                 Header h=header(input);
@@ -123,6 +133,7 @@ public final class PtpIpClient implements AutoCloseable {
                     if(response.getInt()!=transaction)throw new IOException("Wrong PTP response transaction");
                     if(code!=OK)throw new Rejected(opcode,code);
                     if(dataStarted&&(!dataEnded||total!=announced))throw new EOFException("Incomplete PTP data phase");
+                    if(dest!=null&&!dataStarted)throw new EOFException("PTP response omitted data");
                     if(dest!=null)dest.flush();
                     return total;
                 }else if(h.type==8){body(input,h,MAX_INFO);}
@@ -147,9 +158,30 @@ public final class PtpIpClient implements AutoCloseable {
         if(count!=expected)throw new EOFException("Incomplete media: "+count+" of "+expected+" bytes");
         return count;
     }
-    public byte[] thumb(int handle)throws IOException{
+    public byte[] thumb(int handle)throws IOException{return thumb(handle,()->false);}
+    public byte[] thumb(int handle,CameraMedia.Cancel stop)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();
-        operation(GET_THUMB,out,1024*1024,()->false,(n,t)->{},handle);return out.toByteArray();
+        operation(GET_THUMB,out,1024*1024,stop,(n,t)->{},handle);return out.toByteArray();
+    }
+    // Only the camera driver can invoke these mutations. The descriptor, enum
+    // and readback are verified again in the same authenticated session.
+    PtpProperty descriptor(int code)throws IOException{
+        return PtpProperty.parse(data(GET_PROP_DESC,code),code);
+    }
+    Object property(PtpProperty desc)throws IOException{
+        return desc.decode(data(GET_PROP,desc.code));
+    }
+    void setProperty(PtpProperty desc,Object desired)throws IOException{
+        if(desc.code!=LamaxCamera.MODE&&desc.code!=LamaxCamera.INTERVAL&&
+           desc.code!=LamaxCamera.DURATION&&desc.code!=LamaxCamera.IMAGE_SIZE)
+            throw new IOException("Unsupported property write");
+        if(desired.equals(property(desc)))return;
+        byte[] value=desc.encode(desired);
+        transact(SET_PROP,null,0,()->false,(n,t)->{},value,desc.code);
+        if(!desired.equals(property(desc)))throw new IOException("Camera did not retain the requested value");
+    }
+    void triggerPhoto()throws IOException{
+        operation(INITIATE_CAPTURE,null,0,()->false,(n,t)->{},0,0);
     }
     public static final class DeviceInfo {
         public final String maker,model,version,serial;

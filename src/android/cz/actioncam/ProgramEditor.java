@@ -61,8 +61,8 @@ final class ProgramEditor {
         pick(interval,seconds(p.mode==AutonomousProgram.Mode.CONTINUOUS?p.gapMs:lamax?20000:60000));
         ui.gap(form,12);
         List<String> sizes=new ArrayList<>();sizes.add(CURRENT);
-        if(lamax)sizes.addAll(Arrays.asList("12 MP","8 MP","5 MP","2 MP"));
-        else if(camera.model==model)sizes.addAll(camera.options.getOrDefault("photo_size",Collections.emptyList()));
+        if(camera.model==model)sizes.addAll(camera.options.getOrDefault("photo_size",Collections.emptyList()));
+        if(lamax&&sizes.size()==1&&camera.nativeState==null)sizes.addAll(Arrays.asList("12 MP","8 MP","5 MP","2 MP"));
         if(!p.resolution.isEmpty()&&!sizes.contains(p.resolution))sizes.add(p.resolution);
         resolution=choice(form,"Photo resolution",sizes);pick(resolution,p.resolution.isEmpty()?CURRENT:p.resolution);
         ui.gap(form,8);
@@ -119,8 +119,10 @@ final class ProgramEditor {
             new int[]{500,1000,2000,5000,10000,30000,60000};
         ArrayList<String> list=new ArrayList<>();
         List<String> reported=camera.model==model?camera.options.getOrDefault("precise_cont_time",Collections.emptyList()):Collections.emptyList();
+        List<String> lamaxReported=camera.model==model?camera.options.get("lamax_intervals"):null;
         for(int ms:allowed){
             if(continuous&&ms<2000)continue;
+            if(model==CameraModel.LAMAX&&lamaxReported!=null&&!lamaxReported.contains(Integer.toString(ms/1000))&&p.gapMs!=ms)continue;
             if(model==CameraModel.YI&&!reported.isEmpty()){
                 try{AutonomousProgram.intervalOption(ms,reported);}catch(IllegalArgumentException ex){
                     if(p.gapMs!=ms)continue;
@@ -153,7 +155,7 @@ final class ProgramEditor {
         periodFields.setVisibility(kind!=AutonomousProgram.Mode.CONTINUOUS?View.VISIBLE:View.GONE);
         intervalFields.setVisibility(kind==AutonomousProgram.Mode.CONTINUOUS?View.VISIBLE:View.GONE);
         mode.setEnabled(model!=CameraModel.LAMAX);
-        modeHint.setText(model==CameraModel.LAMAX?"Set these values on the camera.":
+        modeHint.setText(model==CameraModel.LAMAX?"Native camera capture, not a phone timer.":
             kind==AutonomousProgram.Mode.WINDOW?"Frame count is a target until tested.":
             kind==AutonomousProgram.Mode.BURST?"Uses the camera's own burst size.":"One photo at each interval.");
         value=null;

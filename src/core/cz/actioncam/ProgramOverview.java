@@ -5,7 +5,7 @@ import java.util.*;
 /** UI-independent presentation rules. Installation, capture evidence and draft
  * configuration are independent facts. No UI action guesses camera state. */
 final class ProgramOverview {
-    enum Action { READ, INSTALL, START_GUIDE, CHANGE_GUIDE, MANUAL_GUIDE, EDIT }
+    enum Action { READ, INSTALL, START_GUIDE, CHANGE_GUIDE, MANUAL_GUIDE, LAMAX_START, LAMAX_STOP, EDIT }
     final String installed,activity,boot,next,reason;
     final Action action;
     final boolean installedVerified,fresh,matching;
@@ -18,8 +18,33 @@ final class ProgramOverview {
     static ProgramOverview from(CameraModel model,ProgramRepository.State s,AutonomousProgram draft,boolean connected){
         boolean fresh=connected&&s.model==model&&s.readAt>0&&s.error.isEmpty();
         if(model==CameraModel.LAMAX){
-            return new ProgramOverview("Manual setup","Not verified","Manual shutter","Camera setup guide",
-                "Apply these settings on the camera. Automatic power-on start is not verified.",Action.MANUAL_GUIDE,false,fresh,false,null);
+            LamaxCamera.State n=s.nativeState;
+            String boot="Manual / Wi-Fi start";
+            if(n==null)return new ProgramOverview("Camera configuration unknown","Not verified",boot,"Camera setup guide",
+                "Check camera to discover remote control. Power-on startup is unsupported.",Action.MANUAL_GUIDE,false,fresh,false,null);
+            String installed=n.running()?"Time-lapse mode":n.idle()?"Not capturing":"Mode not verified";
+            String evidence=n.running()?"Camera reports active mode; photos not yet verified":n.idle()?"Camera reports idle":"Not verified";
+            if(s.activity==ProgramRepository.Activity.NEW_PHOTOS)evidence="+"+s.newPhotos+" JPEGs since last check";
+            boolean match=draft!=null&&s.program!=null&&draft.periodSeconds==s.program.periodSeconds&&
+                (draft.resolution.isEmpty()||draft.resolution.equals(s.program.resolution))&&
+                n.duration!=null&&n.duration==LamaxCamera.UNLIMITED;
+            if(!fresh)return new ProgramOverview("Last read: "+installed,"Not currently verified",boot,"Check camera",
+                "Read the camera again before sending a command.",Action.READ,false,false,match,null);
+            if(n.running()){
+                return new ProgramOverview(installed,evidence,boot,n.canStop?"Stop time-lapse":"Camera setup guide",
+                    "Capture is camera-side. Verify that new photos appear after disconnecting.",
+                    n.canStop?Action.LAMAX_STOP:Action.MANUAL_GUIDE,true,true,match,null);
+            }
+            if(n.canStart&&draft!=null&&n.supports(draft))
+                return new ProgramOverview(installed,evidence,boot,"Start time-lapse",
+                    "Starts native unlimited capture. Automatic power-on start is not supported.",
+                    Action.LAMAX_START,true,true,match,draft);
+            if(n.canStart)
+                return new ProgramOverview(installed,evidence,boot,"Edit program",
+                    "Choose an interval and resolution reported by the camera.",Action.EDIT,true,true,match,null);
+            return new ProgramOverview(installed,evidence,boot,"Camera setup guide",
+                "Remote unlimited photo time-lapse is not advertised. Use the camera menu.",
+                Action.MANUAL_GUIDE,false,true,match,null);
         }
         String installed="Not checked",activity="Not verified",boot="Unknown";
         boolean verified=false,matching=false;

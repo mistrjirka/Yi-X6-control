@@ -15,6 +15,7 @@ final class ProgramRepository {
         final String checkpoint,execution,error,source;
         final long freeBytes,readAt,photoCount,newPhotos;
         final Activity activity;
+        final LamaxCamera.State nativeState;
         final Map<String,String> actual;
         final Map<String,List<String>> options;
         State(CameraModel model,Installed installed,AutonomousProgram program,boolean settingsMatch,String checkpoint,
@@ -26,7 +27,13 @@ final class ProgramRepository {
         State(CameraModel model,Installed installed,AutonomousProgram program,boolean settingsMatch,String checkpoint,
               String execution,String error,String source,long freeBytes,long readAt,long photoCount,
               Map<String,String> actual,Map<String,List<String>> options,Activity activity,long newPhotos){
-            this.activity=activity;this.newPhotos=newPhotos;
+            this(model,installed,program,settingsMatch,checkpoint,execution,error,source,freeBytes,readAt,photoCount,
+                actual,options,activity,newPhotos,null);
+        }
+        State(CameraModel model,Installed installed,AutonomousProgram program,boolean settingsMatch,String checkpoint,
+              String execution,String error,String source,long freeBytes,long readAt,long photoCount,
+              Map<String,String> actual,Map<String,List<String>> options,Activity activity,long newPhotos,LamaxCamera.State nativeState){
+            this.nativeState=nativeState;this.activity=activity;this.newPhotos=newPhotos;
             this.model=model;this.installed=installed;this.program=program;this.settingsMatch=settingsMatch;
             this.checkpoint=checkpoint;this.execution=execution;this.error=error;this.source=source;
             this.freeBytes=freeBytes;this.readAt=readAt;this.photoCount=photoCount;
@@ -51,7 +58,7 @@ final class ProgramRepository {
         if(old.model!=model||old.readAt==0){state=unknown(model,reason);return;}
         state=new State(model,old.installed,old.program,old.settingsMatch,old.checkpoint,
             "Last read only · current execution not verified",reason,old.source,old.freeBytes,
-            old.readAt,old.photoCount,old.actual,old.options);
+            old.readAt,old.photoCount,old.actual,old.options,Activity.NOT_VERIFIED,-1,old.nativeState);
     }
     static synchronized void markPresent(String source){
         State old=state;
@@ -86,7 +93,37 @@ final class ProgramRepository {
             freeBytes,System.currentTimeMillis(),photos,actual,options,activity,newPhotos);
     }
     static synchronized void lamax(String source,long freeBytes,Map<String,String> reported){
-        state=new State(CameraModel.LAMAX,Installed.NOT_SUPPORTED,null,false,"","Native time-lapse must be checked on camera","",
-            source,freeBytes,System.currentTimeMillis(),-1,reported,Collections.emptyMap());
+        lamax(source,freeBytes,reported,null,-1);
+    }
+    static synchronized void lamax(String source,long freeBytes,Map<String,String> reported,LamaxCamera.State nativeState,long photos){
+        State old=state;
+        AutonomousProgram program=null;
+        Map<String,List<String>> options=new LinkedHashMap<>();
+        Map<String,String> actual=new LinkedHashMap<>(reported);
+        String evidence="Native time-lapse state not reported";
+        Activity activity=Activity.NOT_VERIFIED;long newPhotos=-1;
+        if(nativeState!=null){
+            List<String> intervals=new ArrayList<>();
+            for(int i:nativeState.intervals)intervals.add(Integer.toString(i));
+            options.put("lamax_intervals",intervals);options.put("photo_size",nativeState.sizes);
+            actual.put("photo_size",nativeState.resolution);
+            if(nativeState.mode!=null)actual.put("native_mode",Long.toString(nativeState.mode));
+            if(nativeState.duration!=null)actual.put("duration",nativeState.duration==LamaxCamera.UNLIMITED?"Unlimited":nativeState.duration+" min");
+            if(nativeState.interval!=null)try{
+                int sec=Math.toIntExact(nativeState.interval);
+                program=new AutonomousProgram(CameraModel.LAMAX,AutonomousProgram.Mode.CONTINUOUS,1,Math.multiplyExact(sec,1000),sec,
+                    nativeState.resolution,"");
+            }catch(RuntimeException ignored){}
+            if(nativeState.running()){
+                evidence="Camera reports active still time-lapse";
+                if(old.model==CameraModel.LAMAX&&source.equals(old.source)&&old.nativeState!=null&&old.nativeState.running()&&
+                    old.photoCount>=0&&photos>old.photoCount){
+                    newPhotos=photos-old.photoCount;activity=Activity.NEW_PHOTOS;
+                    evidence+=" · "+newPhotos+" new JPEGs";
+                }
+            }else if(nativeState.idle())evidence="Camera reports idle mode";
+        }
+        state=new State(CameraModel.LAMAX,Installed.NOT_SUPPORTED,program,false,"",evidence,"",source,freeBytes,
+            System.currentTimeMillis(),photos,actual,options,activity,newPhotos,nativeState);
     }
 }

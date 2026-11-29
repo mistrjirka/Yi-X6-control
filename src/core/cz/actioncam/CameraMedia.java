@@ -14,6 +14,7 @@ public final class CameraMedia {
     private static final Pattern INFO=Pattern.compile("^([0-9]+)\\s+bytes(?:\\|(.*))?$",Pattern.CASE_INSENSITIVE);
     private CameraMedia(){}
     public static boolean validFolder(String folder){return folder!=null&&(folder.isEmpty()||FOLDER.matcher(folder).matches());}
+    public static boolean validName(String name){return name!=null&&NAME.matcher(name).matches()&&!name.contains("..");}
     public static String mime(String name){
         String lower=name.toLowerCase(Locale.ROOT);
         if(lower.endsWith(".jpg")||lower.endsWith(".jpeg"))return "image/jpeg";
@@ -23,16 +24,21 @@ public final class CameraMedia {
         return null;
     }
     public static final class Entry {
-        public final String folder,name,date,mime;
+        public final String folder,name,date,mime,label;
+        public final long handle;
         public final long bytes;
         public final boolean directory;
         Entry(String folder,String name,String date,long bytes,boolean directory){
+            this(folder,name,date,bytes,directory,-1,name);
+        }
+        Entry(String folder,String name,String date,long bytes,boolean directory,long handle,String label){
             this.folder=folder;this.name=name;this.date=date;this.bytes=bytes;this.directory=directory;
+            this.handle=handle;this.label=label;
             this.mime=directory?null:CameraMedia.mime(name);
         }
-        public String key(){return directory?name:folder+"/"+name;}
+        public String key(){return directory?name:handle>=0?"ptp:"+handle:folder+"/"+name;}
         public boolean photo(){return "image/jpeg".equals(mime);}
-        public boolean sameFile(Entry e){return e!=null&&!directory&&!e.directory&&key().equals(e.key())&&bytes==e.bytes&&date.equals(e.date);}
+        public boolean sameFile(Entry e){return e!=null&&!directory&&!e.directory&&key().equals(e.key())&&name.equals(e.name)&&bytes==e.bytes&&date.equals(e.date);}
     }
     public static List<Entry> list(YiClient client,String folder) throws Exception {
         if(!validFolder(folder))throw new IOException("Invalid media folder");

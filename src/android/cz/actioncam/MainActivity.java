@@ -103,7 +103,6 @@ public final class MainActivity extends Activity {
             CaptureService.isFileAction(startingAction)?startingAction:"";
     }
     boolean requestFileAction(Intent request){
-        if(cameraModel!=CameraModel.YI)throw new IllegalStateException("File access for Lamax is not verified yet.");
         return requestAction(request);
     }
     void cancelFileRequest(long token){
@@ -278,7 +277,7 @@ public final class MainActivity extends Activity {
         LinearLayout logActions=ui.row();
         ui.half(logActions,ui.button("View log",0,()->showLog()),true);
         ui.half(logActions,ui.button("Share log",0,()->shareLog()),false);ui.full(p,logActions);
-        ui.gap(p,14);version=label(p,"Version 0.10.0",12,Ui.MUTED,false);
+        ui.gap(p,14);version=label(p,"Version 0.11.0",12,Ui.MUTED,false);
     }
     private void showLog(){
         ScrollView scroll=new ScrollView(this);logView=ui.text(CaptureService.history(),12,Ui.INK,false);
@@ -475,8 +474,14 @@ public final class MainActivity extends Activity {
         return false;
     }
     private void homeAction(){
-        if(cameraModel==CameraModel.LAMAX||ProgramRepository.get().protectedCamera()){
+        if(ProgramRepository.get().protectedCamera()){
             if(!busy())launch("PROGRAM_CHECK");return;
+        }
+        if(cameraModel==CameraModel.LAMAX&&ready()){
+            ProgramRepository.State s=ProgramRepository.get();
+            if(s.nativeState==null||s.nativeState.running()||!s.nativeState.canShoot||!s.error.isEmpty()){
+                choosePage(1);return;
+            }
         }
         if(previewActive()&&!CaptureService.stopping&&CaptureService.previewReady){launch("SINGLE");return;}
         if(busy()||queuedAction!=null)return;
@@ -524,7 +529,7 @@ public final class MainActivity extends Activity {
             if(ready()||(lastObservedKey!=null&&!lastObservedKey.isEmpty()))launch("PROGRAM_CHECK");
         }
         if(selected==2&&photosNeedLoad&&!busy()&&queuedAction==null&&resumed){
-            photosNeedLoad=false;if(cameraModel==CameraModel.YI)filesPanel.opened();
+            photosNeedLoad=false;filesPanel.opened();
         }
     }
     private final Runnable refresh=new Runnable(){public void run(){
@@ -547,21 +552,24 @@ public final class MainActivity extends Activity {
             "    ·    SD "+(CaptureService.cardFree.isEmpty()?"—":CaptureService.cardFree+" free"));
         if(selected==0){
             if(live&&CaptureService.previewReady&&!CaptureService.stopping){
-                livePanel.update(CaptureService.previewGeneration,CaptureService.previewNetwork,CaptureService.cameraHost);
+                livePanel.update(CaptureService.previewGeneration,CaptureService.previewNetwork,CaptureService.cameraHost,cameraModel);
                 liveStatus.setText(livePanel.rendering()?"Live view":livePanel.failed()?"Video unavailable":"Opening live view…");
             }else{
-                String detail=protectedCamera?"Startup file present. Open Schedule to read program status.":cameraModel==CameraModel.LAMAX?"Lamax native time-lapse setup is available in Schedule.":capturing?"Capture in progress":formatting?"Formatting SD card":detecting?"Connecting to camera…":
-                    actionBusy?"Camera busy":CaptureService.lastError.isEmpty()?"Connect to your Yi camera":CaptureService.lastError;
+                String detail=protectedCamera?"Startup file present. Open Schedule to read program status.":capturing?"Capture in progress":formatting?"Formatting SD card":detecting?"Connecting to camera…":
+                    actionBusy?"Camera busy":CaptureService.lastError.isEmpty()?"Connect to "+cameraModel.label:CaptureService.lastError;
                 livePanel.showIdle(detail);
                 liveStatus.setText(capturing?"Live view paused during capture":actualReady?"Camera connected":"Connect to the camera Wi-Fi");
             }
         }
         boolean canShoot=live&&CaptureService.previewReady&&!CaptureService.stopping&&queuedAction==null;
-        single.setText(protectedCamera?"Read camera program":cameraModel==CameraModel.LAMAX?"Check Lamax":
+        ProgramRepository.State observed=ProgramRepository.get();
+        boolean lamaxControl=cameraModel==CameraModel.LAMAX&&actualReady&&
+            (observed.nativeState==null||observed.nativeState.running()||!observed.nativeState.canShoot||!observed.error.isEmpty());
+        single.setText(protectedCamera?"Read camera program":lamaxControl?"Time-lapse controls":
             capturing?"Taking photo…":canShoot||actualReady?"Take photo":detecting?"Connecting…":"Connect camera");
         single.setEnabled(canShoot||(!busy&&queuedAction==null));
         boolean videoControls=live&&CaptureService.previewReady&&!CaptureService.stopping;
-        videoActions.setVisibility(cameraModel==CameraModel.YI&&!protectedCamera&&selected==0&&(videoControls||(!busy&&actualReady))?View.VISIBLE:View.GONE);
+        videoActions.setVisibility(!protectedCamera&&selected==0&&(videoControls||(!busy&&actualReady))?View.VISIBLE:View.GONE);
         preview.setText(videoControls?"Retry video":"Retry live view");
         preview.setEnabled(videoControls?(livePanel.failed()||livePanel.rendering()):!busy);
         externalVideo.setVisibility(videoControls?View.VISIBLE:View.GONE);
@@ -607,7 +615,7 @@ public final class MainActivity extends Activity {
         if(busy()||queuedAction!=null||wifi.connecting()||wifiPermissionPending||
            (filesPanel!=null&&filesPanel.requestPending())||!hasWindowFocus()||
            lastObservedKey==null||lastObservedKey.isEmpty())return;
-        if(cameraModel==CameraModel.LAMAX||ProgramRepository.get().protectedCamera())return;
+        if(ProgramRepository.get().protectedCamera())return;
         if(selected==0&&previewWanted&&now>=previewRetryAfter){
             if(!ready()&&now-lastProbeAt<10000)return;
             lastProbeAt=now;previewRetryAfter=now+10000;

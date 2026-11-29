@@ -17,7 +17,7 @@ final class ProgramPanel extends LinearLayout {
     private final LinearLayout actualFields,draftFields;
     private final TextView desiredHeading;
     private final ValueRow actualSpacing,actualResolution,draftSpacing,draftResolution;
-    private final Button read,details,edit,primary;
+    private final Button read,details,edit,primary,manualGuide;
     private final ProgressBar progress;
     private CameraModel model;
     private ProgramDraftStore.Draft draft;
@@ -80,6 +80,8 @@ final class ProgramPanel extends LinearLayout {
         ui.gap(desired,8);
         edit=ui.button("Edit program",0,this::edit);ui.full(desired,edit);
         ui.gap(desired,4);
+        manualGuide=ui.button("Camera setup guide",0,this::showLamaxSetup);
+        manualGuide.setVisibility(GONE);ui.full(desired,manualGuide);
         setModel(activity.cameraModel());
         update();
     }
@@ -115,13 +117,15 @@ final class ProgramPanel extends LinearLayout {
         rendered=true;
         overview=ProgramOverview.from(model,state,draft.program,connected);
         installed.setText(overview.installed);
-        installed.setTextColor(overview.installedVerified?Ui.SUCCESS:Ui.INK);
+        installed.setTextColor(overview.installedVerified&&(model==CameraModel.YI||
+            state.nativeState!=null&&state.nativeState.running())?Ui.SUCCESS:Ui.INK);
         AutonomousProgram p=state.program;
         actualCadence.setVisibility(p==null?GONE:VISIBLE);
         actualKind.setVisibility(p==null?GONE:VISIBLE);
         actualFields.setVisibility(p==null?GONE:VISIBLE);
         if(p!=null){
-            actualCadence.setText(ProgramOverview.cadence(p));actualKind.setText(ProgramOverview.pattern(p));
+            actualCadence.setText(ProgramOverview.cadence(p));
+            actualKind.setText(model==CameraModel.LAMAX?"Duration: "+state.actual.getOrDefault("duration","Not reported"):ProgramOverview.pattern(p));
             actualSpacing.set(ProgramOverview.spacing(p));actualSpacing.visible(p.mode!=AutonomousProgram.Mode.CONTINUOUS);
             actualResolution.set(ProgramOverview.resolution(p));
         }
@@ -134,13 +138,15 @@ final class ProgramPanel extends LinearLayout {
         lastRead.setText(check);
         boolean reading="PROGRAM_CHECK".equals(activeOperation)||"PROBE".equals(activeOperation);
         boolean installing="PROGRAM_INSTALL".equals(activeOperation);
-        String status=installing?"Installing and checking the SD file…":reading?"Reading camera…":busy?"Camera busy":"";
+        boolean starting="LAMAX_START".equals(activeOperation),stopping="LAMAX_STOP".equals(activeOperation);
+        String status=installing?"Installing and checking the SD file…":starting?"Starting native time-lapse…":
+            stopping?"Stopping native time-lapse…":reading?"Reading camera…":busy?"Camera busy":"";
         operation.setText(status);operation.setVisibility(status.isEmpty()?GONE:VISIBLE);
-        progress.setVisibility((reading||installing)?VISIBLE:GONE);
+        progress.setVisibility((reading||installing||starting||stopping)?VISIBLE:GONE);
         read.setText(reading?"Checking…":"Check camera");read.setEnabled(!busy);
         details.setEnabled(true);
         boolean same=overview.matching&&overview.installedVerified;
-        desiredHeading.setText(same?"Program controls":model==CameraModel.LAMAX?"Settings to apply":"Program to install");
+        desiredHeading.setText(same?"Program controls":model==CameraModel.LAMAX?"Time-lapse settings":"Program to install");
         // When identical, the actual values are already visible above. Avoid
         // showing the same four settings again.
         draftFields.setVisibility(same?GONE:VISIBLE);
@@ -148,18 +154,21 @@ final class ProgramPanel extends LinearLayout {
         draftKind.setText(ProgramOverview.pattern(draft.program));
         draftSpacing.set(ProgramOverview.spacing(draft.program));draftSpacing.visible(draft.program.mode!=AutonomousProgram.Mode.CONTINUOUS);
         draftResolution.set(ProgramOverview.resolution(draft.program));
-        draftLabel.setText(overview.matching?(overview.fresh?"Matches installed program":"Matches last read"):
-            draft.saved?"Saved on phone only":"Default draft · not uploaded");
+        draftLabel.setText(overview.matching?(overview.fresh?(model==CameraModel.LAMAX?"Matches camera settings":"Matches installed program"):"Matches last read"):
+            draft.saved?"Saved on phone only":"Default draft · not applied");
         updateStorage();
         edit.setEnabled(!busy);
         // Keep a single install control. The check button above is the one
         // prerequisite action, rather than a second identically acting button.
         boolean needsRead=overview.action==ProgramOverview.Action.READ;
-        primary.setText(installing?"Installing…":needsRead?"Install program":overview.next);
+        primary.setText(installing?"Installing…":starting?"Starting…":stopping?"Stopping…":
+            needsRead?(model==CameraModel.LAMAX?"Start time-lapse":"Install program"):overview.next);
         primary.setEnabled(!busy&&!needsRead);
-        if(overview.action==ProgramOverview.Action.EDIT){
+        if(overview.action==ProgramOverview.Action.EDIT&&model==CameraModel.YI){
             primary.setText("Install program");primary.setEnabled(false);
         }
+        manualGuide.setVisibility(model==CameraModel.LAMAX&&overview.action!=ProgramOverview.Action.MANUAL_GUIDE?VISIBLE:GONE);
+        manualGuide.setEnabled(!busy);
         help.setText(overview.reason);
         help.setTextColor(!state.error.isEmpty()||overview.action==ProgramOverview.Action.EDIT?Ui.ERROR:Ui.MUTED);
         if(!state.error.isEmpty())help.setText("Last camera operation failed. See Details.");
@@ -193,9 +202,27 @@ final class ProgramPanel extends LinearLayout {
             case START_GUIDE:showYiStart();break;
             case CHANGE_GUIDE:showChange();break;
             case MANUAL_GUIDE:showLamaxSetup();break;
+            case LAMAX_START:confirmLamax(true);break;
+            case LAMAX_STOP:confirmLamax(false);break;
             case EDIT:edit();break;
             case READ:read();break;
         }
+    }
+    private void confirmLamax(boolean start){
+        final String source=state.source;
+        final AutonomousProgram p=draft.program;
+        if(source.isEmpty())return;
+        new AlertDialog.Builder(activity).setTitle(start?"Start camera time-lapse?":"Stop camera time-lapse?")
+            .setMessage(start?ProgramOverview.cadence(p)+" · "+ProgramOverview.resolution(p)+
+                "\nUnlimited duration. The camera performs capture. Verify photos after disconnecting.":
+                "Stops native photo time-lapse on the camera.")
+            .setNegativeButton("Cancel",null).setPositiveButton(start?"Start":"Stop",(d,w)->{
+                try{
+                    activity.requestProgram(activity.cameraRequest(start?"LAMAX_START":"LAMAX_STOP")
+                        .putExtra("expected_source",source).putExtra("program_period",p.periodSeconds)
+                        .putExtra("resolution",p.resolution));
+                }catch(Exception e){alert("Camera command failed",e.getMessage());}
+            }).show();
     }
     private void confirmInstall(){
         final AutonomousProgram p=overview.resolved;
@@ -256,16 +283,20 @@ final class ProgramPanel extends LinearLayout {
         step(box,2,"Set photo resolution",p.resolution.isEmpty()?"Keep the current photo resolution.":p.resolution);
         step(box,3,"Start time-lapse","Select Self-timer (time-lapse) mode. Press the shutter button.");
         step(box,4,"Disconnect and verify","Keep the camera powered and check for new photos. Press shutter again to stop.");
-        ui.line(box);ui.gap(box,8);label(box,"Starts manually. Power-on startup and remote setting writes are not verified.",13,Ui.MUTED,false);
+        ui.line(box);ui.gap(box,8);label(box,"Use the camera shutter if remote start is unavailable. Power-on startup is unsupported.",13,Ui.MUTED,false);
         new AlertDialog.Builder(activity).setTitle("Set up Lamax X6").setView(wrap(box)).setPositiveButton("Close",null).show();
     }
     private void showDetails(){
         LinearLayout box=dialogBody();
         row(box,"Camera",model.label);
-        row(box,"Startup file",overview==null?"Not checked":overview.installed);
+        row(box,model==CameraModel.LAMAX?"Native mode":"Startup file",overview==null?"Not checked":overview.installed);
         if(state==null){label(box,"Check camera first.",14,Ui.MUTED,false);
             new AlertDialog.Builder(activity).setTitle("Camera details").setView(wrap(box)).setPositiveButton("Close",null).show();return;}
-        if(state.program!=null)row(box,"Program ID",state.program.id());
+        if(state.program!=null&&model==CameraModel.YI)row(box,"Program ID",state.program.id());
+        if(model==CameraModel.LAMAX){
+            row(box,"Firmware",state.actual.getOrDefault("firmware","Not reported"));
+            row(box,"Capture duration",state.actual.getOrDefault("duration","Not reported"));
+        }
         if(state.readAt>0)row(box,"Last check",new java.text.SimpleDateFormat("HH:mm:ss",Locale.ROOT).format(new Date(state.readAt)));
         if(state.photoCount>=0)row(box,"JPEGs on SD",Long.toString(state.photoCount));
         if(!state.checkpoint.isEmpty())row(box,"Script checkpoint",state.checkpoint);

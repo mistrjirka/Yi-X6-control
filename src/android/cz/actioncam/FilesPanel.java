@@ -96,7 +96,7 @@ final class FilesPanel extends LinearLayout {
     private boolean isBusy(){return activity.galleryBusy();}
     boolean requestPending(){return activity.fileRequestPending();}
     private boolean thumbnailBusy(){return activity.thumbnailsLoading();}
-    private boolean supported(){return activity.cameraModel()==CameraModel.YI;}
+    private boolean supported(){return true;}
     private int pages(){return Math.max(1,(items.size()+PAGE_SIZE-1)/PAGE_SIZE);}
     private void updatePage(){
         page=Math.min(page,pages()-1);
@@ -115,7 +115,7 @@ final class FilesPanel extends LinearLayout {
         if(revision!=FileTransfers.revision){
             revision=FileTransfers.revision;loaded=FileTransfers.loaded;currentFolder=FileTransfers.folder;
             items=FileTransfers.entries;selected.clear();selecting=false;page=0;triedPages.clear();updatePage();
-            path.setText("SD card"+(currentFolder.isEmpty()?"":" / "+currentFolder));
+            path.setText("SD card"+(currentFolder.isEmpty()?"":" / "+PtpMediaAccess.label(currentFolder)));
             empty.setText(loaded?(currentFolder.isEmpty()?"No media folders found.":"No photos or videos in this folder."):"No photos loaded.\nTap Refresh.");
         }
         // Update only the visible cells. Rebinding the entire grid on each thumbnail
@@ -133,7 +133,7 @@ final class FilesPanel extends LinearLayout {
         else if(thumbnailBusy())message+=" · Loading previews";
         else if(busy)message="Camera is busy";
         else if(!FileTransfers.error.isEmpty()||"DOWNLOAD_FILES".equals(FileTransfers.lastAction))message=FileTransfers.status;
-        if(!supported())message="Lamax file access is not verified yet.";
+
         detail.setText(message);
         error.setText(FileTransfers.error);error.setVisibility(supported()&&!FileTransfers.error.isEmpty()?VISIBLE:GONE);
         refresh.setText(loaded?"Refresh":"Load files");refresh.setEnabled(supported()&&!busy);
@@ -195,32 +195,32 @@ final class FilesPanel extends LinearLayout {
     private void updateSelection(){
         boolean media=!currentFolder.isEmpty(),busy=isBusy();
         int n=selected.size();long bytes=0;
-        for(CameraMedia.Entry e:items)if(selected.contains(e.name)&&e.bytes>0)bytes+=e.bytes;
+        for(CameraMedia.Entry e:items)if(selected.contains(e.key())&&e.bytes>0)bytes+=e.bytes;
         selection.setText(n+" selected"+(n>0?"\n"+FileTransfers.sizeLabel(bytes):""));
         selectionBar.setVisibility(media&&selecting?VISIBLE:GONE);
         selectPage.setEnabled(!busy&&media&&!shown.isEmpty());
         boolean all=!shown.isEmpty();
-        for(CameraMedia.Entry e:shown)if(!selected.contains(e.name)){all=false;break;}
+        for(CameraMedia.Entry e:shown)if(!selected.contains(e.key())){all=false;break;}
         selectPage.setText(all?"Clear page":"Select page");
         download.setEnabled(supported()&&!busy&&n>0&&Build.VERSION.SDK_INT>=29);
         download.setText(n==0?"Download selected":"Download "+n+(n==1?" file":" files"));
     }
     private void toggle(CameraMedia.Entry e){
         if(e.directory)return;
-        if(!selected.remove(e.name)){
-            if(selected.size()<1000)selected.add(e.name);
+        if(!selected.remove(e.key())){
+            if(selected.size()<1000)selected.add(e.key());
             else Toast.makeText(activity,"Select up to 1000 files per transfer",Toast.LENGTH_SHORT).show();
         }
         adapter.notifyDataSetChanged();updateSelection();
     }
     private void togglePage(){
         boolean all=!shown.isEmpty();
-        for(CameraMedia.Entry e:shown)if(!selected.contains(e.name)){all=false;break;}
-        for(CameraMedia.Entry e:shown)if(!e.directory){if(all)selected.remove(e.name);else if(selected.size()<1000)selected.add(e.name);}
+        for(CameraMedia.Entry e:shown)if(!selected.contains(e.key())){all=false;break;}
+        for(CameraMedia.Entry e:shown)if(!e.directory){if(all)selected.remove(e.key());else if(selected.size()<1000)selected.add(e.key());}
         adapter.notifyDataSetChanged();updateSelection();
     }
     private void selectForDownload(CameraMedia.Entry e){
-        selecting=true;if(!selected.contains(e.name))toggle(e);else{adapter.notifyDataSetChanged();updateSelection();}
+        selecting=true;if(!selected.contains(e.key()))toggle(e);else{adapter.notifyDataSetChanged();updateSelection();}
     }
     void opened(){if(supported()&&!loaded&&!isBusy())load("",true);}
     void closed(){
@@ -239,7 +239,7 @@ final class FilesPanel extends LinearLayout {
     }
     private void downloadSelection(){
         List<CameraMedia.Entry> choice=new ArrayList<>();
-        for(CameraMedia.Entry e:items)if(!e.directory&&selected.contains(e.name))choice.add(e);
+        for(CameraMedia.Entry e:items)if(!e.directory&&selected.contains(e.key()))choice.add(e);
         if(choice.isEmpty())return;
         long bytes=0;for(CameraMedia.Entry e:choice)if(e.bytes>0)bytes+=e.bytes;
         new AlertDialog.Builder(activity).setTitle("Download "+choice.size()+(choice.size()==1?" file?":" files?"))
@@ -260,12 +260,12 @@ final class FilesPanel extends LinearLayout {
             if(FileTransfers.source.isEmpty())throw new IllegalArgumentException("Refresh files first.");
             i.putExtra("expected_source",FileTransfers.source);
             String[] names=new String[choice.size()],dates=new String[choice.size()];
-            long[] sizes=new long[choice.size()];
+            long[] sizes=new long[choice.size()],handles=new long[choice.size()];
             for(int j=0;j<choice.size();j++){
-                CameraMedia.Entry e=choice.get(j);names[j]=e.name;dates[j]=e.date;sizes[j]=e.bytes;
+                CameraMedia.Entry e=choice.get(j);names[j]=e.name;dates[j]=e.date;sizes[j]=e.bytes;handles[j]=e.handle;
                 if(e.bytes<=0&&!thumb)throw new IllegalArgumentException("Unknown file size: "+e.name);
             }
-            i.putExtra("folder",choice.get(0).folder).putExtra("names",names).putExtra("sizes",sizes).putExtra("dates",dates);
+            i.putExtra("folder",choice.get(0).folder).putExtra("names",names).putExtra("sizes",sizes).putExtra("dates",dates).putExtra("handles",handles);
             boolean accepted=launch(i,token);
             if(!accepted&&!thumb&&!preview)alert("Wait for the current camera operation.");
             return accepted;
@@ -353,9 +353,9 @@ final class FilesPanel extends LinearLayout {
                 h=new Holder(tile,name,meta,placeholder,mark,image);tile.setTag(h);recycled=tile;
             }else h=(Holder)recycled.getTag();
             CameraMedia.Entry e=getItem(pos);
-            boolean checked=selected.contains(e.name);
+            boolean checked=selected.contains(e.key());
             h.tile.setBackground(ui.outline(Ui.SURFACE,10,checked?Ui.ACCENT:Ui.LINE));
-            h.name.setText(e.name);h.meta.setText(e.directory?"Folder":FileTransfers.sizeLabel(e.bytes));
+            h.name.setText(e.label);h.meta.setText(e.directory?"Folder":FileTransfers.sizeLabel(e.bytes));
             h.key=e.key();bindThumbnail(h,e);
             h.mark.setVisibility(selecting&&checked?VISIBLE:GONE);
             h.tile.setContentDescription(e.name+(e.directory?", folder":selecting?(checked?", selected":", not selected"):e.photo()?", preview photo":", video"));

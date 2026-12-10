@@ -134,7 +134,7 @@ public final class CaptureService extends Service {
             try {
                 wake.acquire();
                 if(model==CameraModel.LAMAX){
-                    if(format||"PROGRAM_INSTALL".equals(action)||"CAMERA_SETTING".equals(action))
+                    if(format||"PROGRAM_INSTALL".equals(action)||"CAMERA_SETTING".equals(action)||CameraSounds.accepts(action))
                         throw new IOException("This camera operation is not supported on Lamax");
                     try(LamaxBackend.Connection c=LamaxBackend.connect(this,autoAddress?model.host:manualHost,
                             autoAddress?model.port:manualPort,()->cancel,this::log)){
@@ -220,7 +220,8 @@ public final class CaptureService extends Service {
                 log(cancel?"Stopped":"Finished");
             } catch(Exception e) {
                 if("PHOTO_SIZE_TEST".equals(action))PhotoSampleStore.failed(model,cameraSource,e.getMessage());
-                if(program||"PROBE".equals(action)||preview)ProgramRepository.failed(model,e.getMessage());
+                if(CameraSounds.accepts(action))CameraSounds.failed(e.getMessage());
+                else if(program||"PROBE".equals(action)||preview)ProgramRepository.failed(model,e.getMessage());
                 CameraDiscovery.invalidate();
                 if(e instanceof IOException && (e.getMessage()==null||e.getMessage().contains("Cannot connect")||e.getMessage().contains("No accessible Wi-Fi")||
                     e.getMessage().contains("Join the Yi")||e.getMessage().contains("Connect to Wi-Fi")||

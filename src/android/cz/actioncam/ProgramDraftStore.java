@@ -23,6 +23,22 @@ final class ProgramDraftStore {
     private String get(CameraModel model,String key,String fallback){
         return drafts.getString(model.name()+"."+key,fallback);
     }
+    DailySchedule workingHours(CameraModel model){
+        if(model!=CameraModel.YI)return DailySchedule.ALL_DAY;
+        String active=get(model,"daily_windows","");
+        String saved=active.isEmpty()?get(model,"remembered_windows",""):active;
+        try{
+            DailySchedule hours=DailySchedule.parse(saved);
+            if(hours.scheduled())return hours;
+        }catch(IllegalArgumentException ignored){}
+        return new DailySchedule(java.util.Collections.singletonList(new DailySchedule.Window(7*60,19*60)));
+    }
+    void rememberHours(CameraModel model,DailySchedule hours){
+        if(model!=CameraModel.YI||hours==null||!hours.scheduled())return;
+        String value=hours.encode();
+        if(!value.equals(get(model,"remembered_windows","")))
+            drafts.edit().putString(model.name()+".remembered_windows",value).apply();
+    }
     Draft load(CameraModel model){
         try{
             AutonomousProgram p;
@@ -56,6 +72,8 @@ final class ProgramDraftStore {
         }
     }
     Draft save(AutonomousProgram p,double mb){
+        // Keep the last working hours when the active draft becomes all-day.
+        rememberHours(p.model,p.schedule);
         Draft result=new Draft(p,mb,true);
         String k=p.model.name()+".";
         SharedPreferences.Editor e=drafts.edit().putString(k+"resolution",p.resolution).putString(k+"burst",p.burst)

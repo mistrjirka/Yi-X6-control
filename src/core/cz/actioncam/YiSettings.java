@@ -16,9 +16,12 @@ public final class YiSettings {
             if(!actual.containsKey(key))continue;
             List<String> values=new ArrayList<>();
             try{
-                JSONArray options=client.options(key);
+                JSONObject reply=client.command(9,null,key);
+                if(reply.has("permission")&&!"settable".equals(reply.optString("permission")))continue;
+                JSONArray options=reply.getJSONArray("options");
                 for(int i=0;i<options.length()&&i<64;i++)values.add(options.getString(i));
             }catch(YiClient.Rejected|JSONException e){
+                values.clear();
                 // Older original Yi firmware exposes the choices via msg 3.
                 try{
                     JSONArray a=client.command(3,null,key).getJSONArray("param");
@@ -31,11 +34,12 @@ public final class YiSettings {
         }
         return Collections.unmodifiableMap(result);
     }
-    public static void setVerified(YiClient client,String key,String value,Map<String,List<String>> options)throws Exception{
+    public static Map<String,String> setVerified(YiClient client,String key,String value,Map<String,List<String>> options)throws Exception{
         if(!KEYS.contains(key)||!options.getOrDefault(key,Collections.emptyList()).contains(value))
             throw new IOException("Camera did not advertise this setting");
         client.set(key,value);
-        String actual=client.settings().get(key);
-        if(!value.equals(actual))throw new IOException("Setting readback disagrees for "+key);
+        Map<String,String> actual=client.settings();
+        if(!value.equals(actual.get(key)))throw new IOException("Setting readback disagrees for "+key);
+        return actual;
     }
 }

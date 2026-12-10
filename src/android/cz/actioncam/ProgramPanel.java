@@ -45,6 +45,10 @@ final class ProgramPanel extends LinearLayout {
         });
         scroll.addView(center,new ScrollView.LayoutParams(-1,-2));
         addView(scroll,new LayoutParams(-1,0,1f));
+        draftLabel=label(body,"Saved on phone, not applied",13,Ui.MUTED,false);
+        ui.gap(body,8);
+        editorHost=ui.column();ui.full(body,editorHost);
+        ui.gap(body,18);
         LinearLayout actual=ui.panel(body);
         label(actual,"On camera",14,Ui.MUTED,true);
         installed=label(actual,"Not checked",20,Ui.INK,true);
@@ -56,23 +60,24 @@ final class ProgramPanel extends LinearLayout {
         details=ui.button("Details",0,this::showDetails);ui.half(buttons,details,false);
         ui.gap(actual,6);ui.full(actual,buttons);
         ui.gap(body,16);
-        label(body,"Program settings",20,Ui.INK,true);
-        draftLabel=label(body,"Saved on phone, not applied",13,Ui.MUTED,false);
-        ui.gap(body,12);
-        editorHost=ui.column();ui.full(body,editorHost);
-        ui.gap(body,14);ui.line(body);ui.gap(body,12);
-        label(body,"Storage estimate",17,Ui.INK,true);
-        sampleLabel=label(body,"No measured photo",15,Ui.INK,true);
-        ui.gap(body,4);
-        test=ui.button("Test photo size",0,this::testPhoto);ui.full(body,test);
-        sampleError=label(body,"",13,Ui.MUTED,false);
-        ui.gap(body,6);
-        label(body,"Assumed MB/photo (if not measured)",13,Ui.MUTED,true);
+
+        storage=label(body,"",17,Ui.INK,true);
+        LinearLayout storageFields=ui.column();storageFields.setVisibility(GONE);
+        Button storageToggle=ui.button("Storage estimate details",0,()->{
+            boolean open=storageFields.getVisibility()!=VISIBLE;
+            storageFields.setVisibility(open?VISIBLE:GONE);
+        });
+        ui.full(body,storageToggle);ui.full(body,storageFields);
+        sampleLabel=label(storageFields,"No measured photo",15,Ui.INK,true);
+        ui.gap(storageFields,4);
+        test=ui.button("Test photo size",0,this::testPhoto);ui.full(storageFields,test);
+        sampleError=label(storageFields,"",13,Ui.MUTED,false);
+        ui.gap(storageFields,6);
+        label(storageFields,"Assumed MB/photo (if not measured)",13,Ui.MUTED,true);
         assumedMb=ui.field("2.8",InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
-        assumedMb.setContentDescription("Assumed megabytes per photo");ui.full(body,assumedMb);
-        ui.gap(body,6);
-        storage=label(body,"",19,Ui.INK,true);
-        storageDetail=label(body,"",13,Ui.MUTED,false);
+        assumedMb.setContentDescription("Assumed megabytes per photo");ui.full(storageFields,assumedMb);
+        ui.gap(storageFields,6);
+        storageDetail=label(storageFields,"",13,Ui.MUTED,false);
         ui.gap(body,12);
         manualGuide=ui.button("Manual camera setup",0,this::showLamaxSetup);ui.full(body,manualGuide);
 
@@ -106,7 +111,7 @@ final class ProgramPanel extends LinearLayout {
     }
     private void setModel(CameraModel next){
         loading=true;model=next;draft=drafts.load(next);editorHost.removeAllViews();
-        editor=new ProgramEditor(activity,ui,draft.program,state,p->{
+        editor=new ProgramEditor(activity,ui,draft.program,drafts.workingHours(next),state,p->{
             if(loading)return;
             saveDraft();update();
         });
@@ -123,7 +128,10 @@ final class ProgramPanel extends LinearLayout {
     }
     private void saveDraft(){
         AutonomousProgram p=editor.value();double mb=manualMb();
-        if(p!=null&&Double.isFinite(mb)){
+        drafts.rememberHours(model,editor.workingHours());
+        // A storage estimate must not block saving capture settings.
+        if(!Double.isFinite(mb))mb=draft.mb;
+        if(p!=null){
             String signature=p.id()+":"+mb;
             if(!draft.saved||!signature.equals(draft.program.id()+":"+draft.mb))draft=drafts.save(p,mb);
         }
@@ -169,7 +177,7 @@ final class ProgramPanel extends LinearLayout {
         lastRead.setText(state.readAt==0?"Not checked":new java.text.SimpleDateFormat("'Checked' HH:mm",Locale.ROOT).format(new Date(state.readAt))+
             (overview.fresh?"":" · last known state"));
         read.setEnabled(!busy);editor.editable(!busy);assumedMb.setEnabled(!busy);manualGuide.setEnabled(!busy&&p!=null);
-        draftLabel.setText(p==null?"Fix the highlighted settings":overview.matching&&overview.fresh?"Matches camera settings":"Phone draft · not applied");
+        draftLabel.setText(p==null?"Fix the highlighted settings":overview.matching&&overview.fresh?"Matches camera settings":"Saved on phone · apply to camera below");
         boolean measuring="PHOTO_SIZE_TEST".equals(activeOperation);
         String status=measuring?"Taking and measuring one photo…":"PROGRAM_INSTALL".equals(activeOperation)?"Writing and verifying program…":
             "LAMAX_START".equals(activeOperation)?"Starting camera capture…":"LAMAX_STOP".equals(activeOperation)?"Stopping camera capture…":
@@ -178,7 +186,7 @@ final class ProgramPanel extends LinearLayout {
         preview.setText(p==null?"Program settings incomplete":p.schedule.label()+"\n"+captureDescription(p)+" · "+
             (resolution(p).isEmpty()?"Current resolution":resolution(p)));
         String next=overview.next;
-        if(p!=null&&overview.action==ProgramOverview.Action.INSTALL)next=p.schedule.scheduled()?"Install daily program":"Install continuous program";
+        if(p!=null&&overview.action==ProgramOverview.Action.INSTALL)next=p.schedule.scheduled()?"Apply scheduled capture":"Apply continuous capture";
         if(overview.action==ProgramOverview.Action.EDIT)next="Check settings above";
         primary.setText(busy?"Please wait…":next);
         boolean allowed=overview.action!=ProgramOverview.Action.EDIT&&(p!=null||

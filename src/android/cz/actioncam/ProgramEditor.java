@@ -10,8 +10,8 @@ import android.widget.*;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** In-place draft form. No modal editor, no camera writes. A valid change is
- * immediately saved to phone preferences by the parent. */
+/** Two capture schedules with one shared cadence. Edits save a phone draft,
+ * never write the camera. Less common photo controls stay in Advanced. */
 final class ProgramEditor extends LinearLayout {
     private static final String CURRENT="Keep camera resolution", NO_BURST="Check camera for burst sizes";
     private final MainActivity activity;
@@ -20,78 +20,83 @@ final class ProgramEditor extends LinearLayout {
     private final Consumer<AutonomousProgram> onChange;
     private final RadioGroup scheduleChoice,patternChoice;
     private final RadioButton continuous,scheduled,single,group,nativeBurst;
-    private final LinearLayout windowBox,windowRows,groupFields,burstFields,periodFields,intervalFields;
+    private final LinearLayout windowBox,windowRows,groupFields,burstFields,periodFields,intervalFields,advancedFields,gapFields;
     private final List<int[]> windows=new ArrayList<>();
     private final List<View> inputs=new ArrayList<>(),windowInputs=new ArrayList<>();
     private final Spinner gap,burst,interval,resolution;
     private final EditText count,period;
-    private final TextView clockNote,patternNote,error,intervalLabel,periodLabel;
-    private final Button addWindow;
+    private final TextView modeNote,patternNote,error,periodLabel,advancedSummary;
+    private final Button addWindow,advanced;
     private final DayStrip strip;
     private ProgramRepository.State camera;
     private AutonomousProgram value;
-    private boolean loading=true,editable=true;
-    ProgramEditor(MainActivity activity,Ui ui,AutonomousProgram p,ProgramRepository.State camera,
-                  Consumer<AutonomousProgram> onChange){
+    private boolean loading=true,editable=true,expanded;
+    ProgramEditor(MainActivity activity,Ui ui,AutonomousProgram p,DailySchedule rememberedHours,
+                  ProgramRepository.State camera,Consumer<AutonomousProgram> onChange){
         super(activity);this.activity=activity;this.ui=ui;model=p.model;this.camera=camera;this.onChange=onChange;
         setOrientation(VERTICAL);
         boolean yi=model==CameraModel.YI;
-        section("When to capture");
+        section("Capture mode");
         scheduleChoice=radios();
-        continuous=radio(scheduleChoice,"Continuous (24 h/day)");
-        scheduled=radio(scheduleChoice,yi?"Scheduled (daily time windows)":"Scheduled (not supported on X6)");
+        scheduled=radio(scheduleChoice,yi?"Scheduled · working hours":"Scheduled · unavailable on X6");
+        continuous=radio(scheduleChoice,"Continuous · all day");
         scheduleChoice.check(p.schedule.scheduled()?scheduled.getId():continuous.getId());
         ui.full(this,scheduleChoice);
+        modeNote=label(this,"",13,Ui.MUTED,false);
+        ui.gap(this,16);
+
+        groupFields=ui.column();ui.full(this,groupFields);
+        count=number(groupFields,"Photos per group",Integer.toString(p.mode==AutonomousProgram.Mode.WINDOW?p.count:4),false);
+        periodFields=ui.column();ui.full(this,periodFields);
+        periodLabel=label(periodFields,"Repeat every (minutes)",14,Ui.MUTED,true);
+        period=number(periodFields,null,CadenceInput.formatMinutes(p.periodSeconds),true);
+        periodLabel.setLabelFor(period.getId());
+        intervalFields=ui.column();ui.full(this,intervalFields);
+        interval=choice(intervalFields,"Take a photo every",Collections.singletonList("20 s"));
+        patternNote=label(this,"",13,Ui.MUTED,false);
+
         windowBox=ui.column();ui.full(this,windowBox);
+        ui.gap(windowBox,16);
+        label(windowBox,"Working hours · every day",17,Ui.INK,true);
         strip=new DayStrip(activity,ui);windowBox.addView(strip,new LayoutParams(-1,ui.dp(46)));
         LinearLayout headings=ui.row();
-        ui.half(headings,ui.text("Start",13,Ui.MUTED,true),true);
-        ui.half(headings,ui.text("End",13,Ui.MUTED,true),false);
-        // Same reserved width as the Remove button in each window.
+        ui.half(headings,ui.text("From",13,Ui.MUTED,true),true);
+        ui.half(headings,ui.text("Until",13,Ui.MUTED,true),false);
         headings.addView(new View(activity),new LayoutParams(ui.dp(48),1));
         ui.full(windowBox,headings);
         windowRows=ui.column();ui.full(windowBox,windowRows);
-        for(DailySchedule.Window w:p.schedule.windows)windows.add(new int[]{w.start,w.end});
+        DailySchedule hours=p.schedule.scheduled()?p.schedule:rememberedHours;
+        if(hours!=null)for(DailySchedule.Window w:hours.windows)windows.add(new int[]{w.start,w.end});
         if(windows.isEmpty())windows.add(new int[]{7*60,19*60});
-        addWindow=ui.button("Add time window",0,this::addWindow);ui.full(windowBox,addWindow);
-        clockNote=label(windowBox,"Outside windows: no new groups.\nInvalid clock: capture all day.\nDaily mode is experimental (no automatic DST).",13,Ui.MUTED,false);
-        if(!yi)label(this,"Native capture continues without the phone after it starts.",13,Ui.MUTED,false);
-        ui.gap(this,14);
-        section("How many photos");
+        addWindow=ui.button("Add working hours",0,this::addWindow);ui.full(windowBox,addWindow);
+        label(windowBox,"Outside these hours, no new groups start. A group already started may finish.",13,Ui.MUTED,false);
+        label(windowBox,"If the camera loses its clock, capture continues all day. Daily scheduling still needs a camera test.",13,Ui.MUTED,false);
+        ui.gap(this,16);
+
+        advanced=ui.button("Advanced photo settings",0,this::toggleAdvanced);ui.full(this,advanced);
+        advancedSummary=label(this,"",13,Ui.MUTED,false);
+        advancedFields=ui.column();advancedFields.setVisibility(GONE);ui.full(this,advancedFields);
+        ui.gap(advancedFields,8);
+        label(advancedFields,"Photo pattern",14,Ui.MUTED,true);
         patternChoice=radios();
-        single=radio(patternChoice,yi?"One photo per interval":"One photo per interval (X6)");
-        group=radio(patternChoice,"Repeating photo groups");
-        nativeBurst=radio(patternChoice,"Repeating native burst");
+        group=radio(patternChoice,"Photo groups");
+        single=radio(patternChoice,"One photo");
+        nativeBurst=radio(patternChoice,"Camera burst");
         group.setVisibility(yi?VISIBLE:GONE);nativeBurst.setVisibility(yi?VISIBLE:GONE);
         patternChoice.check(p.mode==AutonomousProgram.Mode.WINDOW?group.getId():
             p.mode==AutonomousProgram.Mode.BURST?nativeBurst.getId():single.getId());
-        ui.full(this,patternChoice);
-
-        groupFields=ui.column();ui.full(this,groupFields);
-        LinearLayout pair=ui.row();pair.setGravity(Gravity.TOP);
-        LinearLayout first=ui.column(),second=ui.column();ui.half(pair,first,true);ui.half(pair,second,false);
-        count=number(first,"Photos per group",Integer.toString(p.mode==AutonomousProgram.Mode.WINDOW?p.count:4));
-        gap=choice(second,"Photo spacing",Collections.singletonList("0.5 s"));
-        ui.full(groupFields,pair);
-        burstFields=ui.column();ui.full(this,burstFields);
+        ui.full(advancedFields,patternChoice);
+        gapFields=ui.column();ui.full(advancedFields,gapFields);
+        gap=choice(gapFields,"Spacing between photos",Collections.singletonList("0.5 s"));
+        burstFields=ui.column();ui.full(advancedFields,burstFields);
         burst=choice(burstFields,"Camera burst size",Collections.singletonList(NO_BURST));
-
-        periodFields=ui.column();ui.full(this,periodFields);
-        periodLabel=label(periodFields,"Repeat group every (seconds)",14,Ui.MUTED,true);
-        period=number(periodFields,null,Integer.toString(p.periodSeconds));
-        periodLabel.setLabelFor(period.getId());
-        intervalFields=ui.column();ui.full(this,intervalFields);
-        intervalLabel=label(intervalFields,"Photo interval",14,Ui.MUTED,true);
-        interval=choice(intervalFields,null,Collections.singletonList("20 s"));
-        intervalLabel.setLabelFor(interval.getId());
-        patternNote=label(this,"",13,Ui.MUTED,false);
-        ui.gap(this,12);
-        resolution=choice(this,"Photo resolution",Collections.singletonList(CURRENT));
+        resolution=choice(advancedFields,"Photo resolution",Collections.singletonList(CURRENT));
+        if(yi)label(advancedFields,"Scheduled hours use the camera clock. Reapply the schedule after a time-zone or daylight-saving change.",13,Ui.MUTED,false);
         error=label(this,"",14,Ui.ERROR,false);error.setVisibility(GONE);
 
         updateChoices(p.resolution.isEmpty()?CURRENT:p.resolution,p.burst,
             seconds(p.mode==AutonomousProgram.Mode.WINDOW?p.gapMs:500),
-            seconds(p.mode==AutonomousProgram.Mode.CONTINUOUS&&(!p.schedule.scheduled()||p.periodSeconds<=60)?p.gapMs:yi?60000:20000));
+            seconds(model==CameraModel.LAMAX?p.gapMs:60000));
         rebuildWindows();
         TextWatcher text=new TextWatcher(){
             public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -118,12 +123,13 @@ final class ProgramEditor extends LinearLayout {
         r.setTextColor(Ui.INK);r.setButtonTintList(new ColorStateList(
             new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_checked},new int[]{}},
             new int[]{Ui.MUTED,Ui.ACCENT,Ui.MUTED}));
-        r.setMinimumHeight(ui.dp(48));r.setPadding(ui.dp(4),0,ui.dp(4),0);
+        r.setMinimumHeight(ui.dp(48));r.setPadding(ui.dp(4),ui.dp(4),ui.dp(4),ui.dp(4));
         parent.addView(r,new RadioGroup.LayoutParams(-1,-2));inputs.add(r);return r;
     }
-    private EditText number(LinearLayout p,String title,String initial){
+    private EditText number(LinearLayout p,String title,String initial,boolean decimal){
         TextView t=title==null?null:label(p,title,14,Ui.MUTED,true);
-        EditText e=ui.field(initial,InputType.TYPE_CLASS_NUMBER);e.setId(View.generateViewId());
+        EditText e=ui.field(initial,InputType.TYPE_CLASS_NUMBER|(decimal?InputType.TYPE_NUMBER_FLAG_DECIMAL:0));
+        e.setId(View.generateViewId());
         if(t!=null)t.setLabelFor(e.getId());
         ui.full(p,e);inputs.add(e);return e;
     }
@@ -171,7 +177,7 @@ final class ProgramEditor extends LinearLayout {
         for(String b:camera.options.getOrDefault("burst_capture_number",Collections.emptyList()))
             if(AutonomousProgram.burstCount(b)>0)bursts.add(b);
         if(bursts.isEmpty())bursts.add(NO_BURST);
-        values(burst,bursts,NO_BURST.equals(burstValue)&&bursts.size()>0&&!bursts.contains(NO_BURST)?"":burstValue);
+        values(burst,bursts,NO_BURST.equals(burstValue)&&!bursts.contains(NO_BURST)?"":burstValue);
         values(gap,timings(false),gapValue);
         values(interval,timings(true),intervalValue);
         loading=prior;
@@ -183,11 +189,20 @@ final class ProgramEditor extends LinearLayout {
         refresh(false);
     }
     AutonomousProgram value(){return value;}
+    DailySchedule workingHours(){
+        try{
+            if(windows.isEmpty())return null;
+            ArrayList<DailySchedule.Window> list=new ArrayList<>();
+            for(int[] w:windows)list.add(new DailySchedule.Window(w[0],w[1]));
+            return new DailySchedule(list);
+        }catch(IllegalArgumentException e){return null;}
+    }
     void editable(boolean enabled){
         editable=enabled;
         for(View v:inputs)v.setEnabled(enabled);
         scheduled.setEnabled(enabled&&model==CameraModel.YI);
         for(View v:windowInputs)v.setEnabled(enabled);
+        for(int i=2;i<windowInputs.size();i+=3)windowInputs.get(i).setEnabled(enabled&&windows.size()>1);
         addWindow.setEnabled(enabled&&windows.size()<DailySchedule.MAX_WINDOWS);
     }
     private void rebuildWindows(){
@@ -197,11 +212,11 @@ final class ProgramEditor extends LinearLayout {
             LinearLayout row=ui.row();
             Button start=ui.button(DailySchedule.time(w[0]),0,()->pickTime(index,0));
             Button end=ui.button(DailySchedule.time(w[1]),0,()->pickTime(index,1));
-            start.setContentDescription("Window "+(i+1)+" start "+DailySchedule.time(w[0]));
-            end.setContentDescription("Window "+(i+1)+" end "+DailySchedule.time(w[1]));
+            start.setContentDescription("Working hours "+(i+1)+" start "+DailySchedule.time(w[0]));
+            end.setContentDescription("Working hours "+(i+1)+" end "+DailySchedule.time(w[1]));
             ui.half(row,start,true);ui.half(row,end,false);
-            Button remove=ui.button("−",0,()->{windows.remove(index);rebuildWindows();changed();});
-            remove.setContentDescription("Remove window "+(i+1));remove.setPadding(0,0,0,0);
+            Button remove=ui.button("−",0,()->{if(windows.size()>1){windows.remove(index);rebuildWindows();changed();}});
+            remove.setContentDescription("Remove working hours "+(i+1));remove.setPadding(0,0,0,0);
             LinearLayout.LayoutParams lp=new LayoutParams(ui.dp(48),-2);lp.leftMargin=ui.dp(4);row.addView(remove,lp);
             windowInputs.add(start);windowInputs.add(end);windowInputs.add(remove);ui.full(windowRows,row);ui.gap(windowRows,4);
         }
@@ -216,7 +231,7 @@ final class ProgramEditor extends LinearLayout {
         },value/60,value%60,true).show();
     }
     private void addWindow(){
-        if(windows.size()>=DailySchedule.MAX_WINDOWS)return;
+        if(!editable||windows.size()>=DailySchedule.MAX_WINDOWS)return;
         boolean[] used=new boolean[1440];
         for(int[] w:windows)if(w[0]!=w[1])for(int i=w[0];i!=w[1];i=(i+1)%1440)used[i]=true;
         int start=0;while(start<1440&&used[start])start++;
@@ -224,6 +239,11 @@ final class ProgramEditor extends LinearLayout {
         int end=start+1;while(end<1440&&!used[end]&&end-start<60)end++;
         if(start==0&&end==1440)end=60;
         windows.add(new int[]{start,end%1440});rebuildWindows();changed();
+    }
+    private void toggleAdvanced(){
+        expanded=!expanded;advancedFields.setVisibility(expanded?VISIBLE:GONE);
+        advanced.setText(expanded?"Hide advanced photo settings":"Advanced photo settings");
+        advancedSummary.setVisibility(expanded?GONE:VISIBLE);
     }
     private boolean scheduled(){return model==CameraModel.YI&&scheduleChoice.getCheckedRadioButtonId()==scheduled.getId();}
     private AutonomousProgram.Mode pattern(){
@@ -234,38 +254,52 @@ final class ProgramEditor extends LinearLayout {
     private int millis(Spinner s){return new java.math.BigDecimal(selected(s).replace(" s","")).multiply(java.math.BigDecimal.valueOf(1000)).intValueExact();}
     private void changed(){if(!loading)refresh(true);}
     private void refresh(boolean notify){
-        boolean daily=scheduled();AutonomousProgram.Mode mode=pattern();
+        boolean daily=scheduled(),yi=model==CameraModel.YI;
+        AutonomousProgram.Mode mode=pattern();
+        modeNote.setText(daily?"Start photo groups during your working hours.":yi?
+            "Repeat capture all day, including overnight.":"Take photos all day. Capture continues without the phone.");
         windowBox.setVisibility(daily?VISIBLE:GONE);
         groupFields.setVisibility(mode==AutonomousProgram.Mode.WINDOW?VISIBLE:GONE);
+        gapFields.setVisibility(mode==AutonomousProgram.Mode.WINDOW?VISIBLE:GONE);
         burstFields.setVisibility(mode==AutonomousProgram.Mode.BURST?VISIBLE:GONE);
-        boolean customInterval=daily||mode!=AutonomousProgram.Mode.CONTINUOUS;
-        periodFields.setVisibility(customInterval?VISIBLE:GONE);
-        intervalFields.setVisibility(customInterval?GONE:VISIBLE);
-        periodLabel.setText(mode==AutonomousProgram.Mode.CONTINUOUS?"Take a photo every (seconds)":"Repeat group every (seconds)");
-        patternNote.setText(mode==AutonomousProgram.Mode.WINDOW?"Uses native time-lapse for each group. Exact frame count needs a camera test.":
-            mode==AutonomousProgram.Mode.BURST?"Uses the camera's advertised burst size.":"One photo at each interval.");
+        periodFields.setVisibility(yi?VISIBLE:GONE);
+        intervalFields.setVisibility(yi?GONE:VISIBLE);
+        periodLabel.setText(mode==AutonomousProgram.Mode.CONTINUOUS?"Take a photo every (minutes)":"Repeat every (minutes)");
+        patternNote.setText(mode==AutonomousProgram.Mode.WINDOW?"Photo count is a target until tested on the camera.":
+            mode==AutonomousProgram.Mode.BURST?"Camera burst: "+selected(burst)+". Change it in Advanced.":"One photo at each interval.");
+        advancedSummary.setText((mode==AutonomousProgram.Mode.WINDOW?selected(gap)+" between photos":
+            mode==AutonomousProgram.Mode.BURST?"Camera burst":"One photo")+" · "+selected(resolution));
         value=null;
         try{
             DailySchedule schedule=DailySchedule.ALL_DAY;
             if(daily){
-                if(windows.isEmpty())throw new IllegalArgumentException("Add at least one daily time window.");
-                ArrayList<DailySchedule.Window> list=new ArrayList<>();
-                for(int[] w:windows)list.add(new DailySchedule.Window(w[0],w[1]));
-                schedule=new DailySchedule(list);
+                schedule=workingHours();
+                if(schedule==null)throw new IllegalArgumentException("Working hours must have different start and end times and must not overlap.");
             }
             strip.setSchedule(schedule);
             String size=selected(resolution);if(CURRENT.equals(size))size="";
-            int sec=customInterval?integer(period):millis(interval)/1000;
+            int sec=yi?CadenceInput.parseMinutes(period.getText().toString()):millis(interval)/1000;
             String b=mode==AutonomousProgram.Mode.BURST?selected(burst):"";
-            if(NO_BURST.equals(b))throw new IllegalArgumentException("Check camera to read its burst sizes.");
+            if(NO_BURST.equals(b))throw new IllegalArgumentException("Open Advanced and check the camera to read its burst sizes.");
             int n=mode==AutonomousProgram.Mode.WINDOW?integer(count):mode==AutonomousProgram.Mode.BURST?AutonomousProgram.burstCount(b):1;
             int ms=mode==AutonomousProgram.Mode.WINDOW?millis(gap):mode==AutonomousProgram.Mode.CONTINUOUS?Math.multiplyExact(sec,1000):0;
+            if(mode==AutonomousProgram.Mode.WINDOW){
+                if(n<2||n>100)throw new IllegalArgumentException("Use 2 to 100 photos per group. For one photo, change Photo pattern in Advanced.");
+                long duration=(long)n*ms;
+                if(duration%1000!=0)throw new IllegalArgumentException("At 0.5 s spacing, use an even photo count, or choose 1 s spacing in Advanced.");
+                if(duration+10000L>sec*1000L)throw new IllegalArgumentException("This group needs at least "+CadenceInput.formatMinutes((int)(duration/1000+10))+" minutes between starts.");
+            }
+            if(yi&&mode==AutonomousProgram.Mode.CONTINUOUS){
+                if(!daily&&!Arrays.asList(2,5,10,30,60).contains(sec))
+                    throw new IllegalArgumentException("All-day single photos support 2, 5, 10, 30 or 60 seconds. Choose Photo groups in Advanced for longer intervals.");
+                if(daily&&sec<10)throw new IllegalArgumentException("Scheduled single photos need at least 10 seconds (0.166667 minutes).");
+            }
             value=new AutonomousProgram(model,mode,n,ms,sec,size,b,schedule,"");
             error.setVisibility(GONE);
         }catch(RuntimeException e){
-            if(daily)strip.setSchedule(null);
+            if(daily)strip.setSchedule(workingHours());
             error.setText(e instanceof NumberFormatException||e instanceof ArithmeticException?"Enter valid positive numbers.":
-                e.getMessage()==null?"Check program settings.":e.getMessage());error.setVisibility(VISIBLE);
+                e.getMessage()==null?"Check capture settings.":e.getMessage());error.setVisibility(VISIBLE);
         }
         editable(editable);
         if(notify)onChange.accept(value);

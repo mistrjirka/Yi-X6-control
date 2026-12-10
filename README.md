@@ -2,14 +2,15 @@
 
 Native Android app for Xiaomi Yi and Lamax Action X6, implemented independently using their camera protocols. No cloud account, proprietary camera SDK, copied vendor app code or firmware binaries.
 
-**Current version: 0.12.0.** ARM64, Android 8 (API 26) or later. Physical X6 testing is still required.
+**Current version: 0.13.0.** ARM64, Android 8 (API 26) or later. Physical X6 testing is still required.
 
 ## Use
 
 1. Select the camera model in Settings and connect to its Wi-Fi hotspot in Android Wi-Fi settings. Accept Android's no-internet warning.
 2. Camera: live view, with single-photo capture where the firmware advertises it.
-3. Schedule: choose continuous or daily capture, configure the photo pattern and resolution directly, run Test photo size if needed, then apply the camera-side action. Draft edits are saved locally.
-4. Photos: browse, preview, select and download. Thumbnails load in the background.
+3. Schedule: choose **Scheduled** (working hours, repeated every day) or **Continuous** (all day). Set photos per group and repeat interval in minutes. Both modes use the same cadence. Photo spacing, resolution and other photo patterns are under Advanced. Drafts save on the phone. Use Apply to install on the camera.
+4. Settings -> Camera sounds: choose **Muted**, **Quiet** or **Loud**, then Apply. The app reads available values and verifies the result. It can change the beeper while a capture program is installed, without stopping capture. Startup and error tones still need a physical-camera test.
+5. Photos: browse, preview, select and download. Thumbnails load in the background.
 
 **Yi:** the experimental SD startup script supports repeated photo groups or continuous time-lapse. Install and verify readback before powering the camera off and on. To remove an existing program, power off and back up/remove its startup file using an SD-card reader. Exact camera-side timing and reboot behavior are not verified on real hardware. Experimental daily time windows synchronize the camera clock at installation and fall back to all-day capture when the generated clock helper detects invalid time. Test the actual camera before unattended use.
 
@@ -31,7 +32,7 @@ python3 scripts/fetch_runtime.py
 
 The dependency fetcher downloads LibVLC 3.6.5, AndroidX and a JVM-only JSON test library from their upstream repositories. All packaged inputs are checked against SHA-256 pins. The build produces a locally signed `build/action-camera-control.apk`. `tools/` contains local SDK/dependency artifacts and a private signing key and is excluded from Git. Preserve your existing signing key to upgrade an installed app. The Android SDK can also be installed under `tools/sdk`.
 
-The test suite uses original JVM fixtures and mock camera sockets. It does not certify real hardware, actual exposure timing, Android UI layout or RTSP playback.
+The core test suite uses original JVM fixtures and mock camera sockets. Optional `./tests/ui/run.sh` validates Android 16 View layout and behavior with Robolectric at normal and larger font sizes. See `tests/ui/README.md` for setup and limits. These tests do not certify physical camera timing, shutter sounds, boot behavior, OxygenOS styling or RTSP playback.
 
 ## Structure
 
@@ -45,4 +46,4 @@ The test suite uses original JVM fixtures and mock camera sockets. It does not c
 - `THIRD_PARTY_POLICY.md`: no proprietary code or vendor assets; dependency pins and release audit.
 - `research/`: interface notes only, no vendor binaries or decompiled source.
 
-See `RELEASE-v0.12.0.md` and `REQUIREMENTS.md` for current implementation and validation limits.
+See `RELEASE-v0.13.0.md` and `REQUIREMENTS.md` for current implementation and validation limits.

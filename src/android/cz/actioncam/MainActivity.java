@@ -31,7 +31,8 @@ public final class MainActivity extends Activity {
     private CameraModel cameraModel=CameraModel.YI;
     private ProgramPanel programPanel;
     private Spinner modelPicker;
-    private Button cameraSettings;
+    private Button cameraSettings,cameraSounds;
+    private TextView cameraSoundDetail;
     private EditText host,port;
     private Switch autoAddress;
     private Button probe,single,format,preview,externalVideo;
@@ -267,7 +268,10 @@ public final class MainActivity extends Activity {
             if(checked)scheduleDiscovery();
         });
         section(p,"Camera settings");
-        cameraSettings=action(p,"Sound, LEDs and photo quality",0,()->showCameraSettings(),true);
+        cameraSounds=action(p,"Camera sounds · Read from camera",0,()->showCameraSounds(),true);
+        cameraSoundDetail=label(p,"Controls the camera beeper.",13,Ui.MUTED,false);
+        ui.gap(p,10);
+        cameraSettings=action(p,"LEDs and photo quality",0,()->showCameraSettings(),true);
         section(p,"Storage");
         format=action(p,"Format SD card",2,()->new AlertDialog.Builder(this)
             .setTitle("Erase every file on the camera?")
@@ -278,7 +282,7 @@ public final class MainActivity extends Activity {
         LinearLayout logActions=ui.row();
         ui.half(logActions,ui.button("View log",0,()->showLog()),true);
         ui.half(logActions,ui.button("Share log",0,()->shareLog()),false);ui.full(p,logActions);
-        ui.gap(p,14);version=label(p,"Version 0.12.0",12,Ui.MUTED,false);
+        ui.gap(p,14);version=label(p,"Version 0.13.0",12,Ui.MUTED,false);
     }
     private void showLog(){
         ScrollView scroll=new ScrollView(this);logView=ui.text(CaptureService.history(),12,Ui.INK,false);
@@ -308,18 +312,84 @@ public final class MainActivity extends Activity {
         manualAddress.setVisibility(autoAddress.isChecked()?View.GONE:View.VISIBLE);
         wifiAttempted=false;scheduleDiscovery();
     }
+    private void showCameraSounds(){
+        CameraSounds.State current=CameraSounds.get(ProgramRepository.get());
+        if(cameraModel!=CameraModel.YI){
+            new AlertDialog.Builder(this).setTitle("Camera sounds")
+                .setMessage("Change camera sounds in the Lamax camera menu.")
+                .setPositiveButton("OK",null).show();return;
+        }
+        if(!CameraSounds.fresh(current,cameraModel,ready(),CaptureService.cameraSource)){
+            String message=ready()?"Read the current sound setting from the camera.":"Connect to the camera Wi-Fi, then read its sound setting.";
+            if(!current.error.isEmpty())message+="\n\nLast camera operation: "+current.error;
+            new AlertDialog.Builder(this).setTitle("Read camera sounds").setMessage(message)
+                .setNegativeButton("Cancel",null).setPositiveButton("Read camera",(d,w)->launch("CAMERA_SOUND_READ")).show();return;
+        }
+        List<String> values=CameraSounds.choices(current.options);
+        String actual=current.value;
+        if(values.isEmpty()||actual==null||actual.isEmpty()){
+            new AlertDialog.Builder(this).setTitle("Camera sounds")
+                .setMessage("This camera has not reported a writable sound setting. Read again, or use the camera's own app.")
+                .setNegativeButton("Close",null).setPositiveButton("Read again",(d,w)->launch("CAMERA_SOUND_READ")).show();return;
+        }
+        String[] labels=new String[values.size()];
+        for(int i=0;i<values.size();i++)labels[i]=CameraSounds.label(values.get(i));
+        final int[] choice={values.indexOf(actual)};
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Camera sounds")
+            .setSingleChoiceItems(labels,choice[0],(d,w)->choice[0]=w)
+            .setNegativeButton("Cancel",null).setPositiveButton("Apply",null).create();
+        dialog.setOnShowListener(ignored->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            if(choice[0]<0){Toast.makeText(this,"Choose a sound level",Toast.LENGTH_SHORT).show();return;}
+            String value=values.get(choice[0]);
+            CameraSounds.State latest=CameraSounds.get(ProgramRepository.get());
+            if(!CameraSounds.fresh(latest,cameraModel,ready(),CaptureService.cameraSource)||
+                !current.source.equals(latest.source)||!CameraSounds.choices(latest.options).contains(value)){
+                Toast.makeText(this,"Read camera sounds again before changing them.",Toast.LENGTH_LONG).show();dialog.dismiss();return;
+            }
+            if(value.equals(latest.value)){dialog.dismiss();return;}
+            try{
+                requestProgram(cameraRequest("CAMERA_SOUND").putExtra("setting_value",value).putExtra("expected_source",current.source));
+                dialog.dismiss();
+            }catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}
+        }));
+        dialog.show();
+    }
+    private void renderCameraSounds(boolean busy){
+        CameraSounds.State current=CameraSounds.get(ProgramRepository.get());
+        cameraSounds.setEnabled(!busy&&queuedAction==null);
+        if(cameraModel!=CameraModel.YI){
+            cameraSounds.setText("Camera sounds");
+            cameraSoundDetail.setText("Change sounds in the Lamax camera menu.");return;
+        }
+        if(CameraSounds.accepts(activeAction())){
+            boolean writing="CAMERA_SOUND".equals(activeAction());
+            cameraSounds.setText(writing?"Camera sounds · Verifying…":"Camera sounds · Reading…");
+            cameraSoundDetail.setText(writing?"Applying the sound level and reading it back from the camera.":
+                "Reading the camera sound setting.");return;
+        }
+        boolean fresh=CameraSounds.fresh(current,cameraModel,ready(),CaptureService.cameraSource);
+        String value=current.value;
+        if(fresh&&value!=null&&!value.isEmpty()){
+            cameraSounds.setText("Camera sounds · "+CameraSounds.label(value));
+            cameraSoundDetail.setText(CameraSounds.choices(current.options).isEmpty()?
+                "Read from the camera. Remote changes are unavailable.":"Read from the camera. Controls the camera beeper.");return;
+        }
+        cameraSounds.setText(ready()?"Camera sounds · Read from camera":"Camera sounds · Connect camera");
+        cameraSoundDetail.setText(!current.error.isEmpty()?"Sound setting unverified. Tap to read again.":
+            ready()?"Tap to read the current sound setting.":"Connect to camera Wi-Fi to read its sound setting.");
+    }
     private void showCameraSettings(){
         ProgramRepository.State current=ProgramRepository.get();
         if(cameraModel!=CameraModel.YI){
             new AlertDialog.Builder(this).setTitle("Lamax settings").setMessage("Remote setting writes are not verified. Use the camera menu.").setPositiveButton("OK",null).show();return;
         }
-        if(current.model!=cameraModel||current.options.isEmpty()){
+        if(!CameraSounds.fresh(current,cameraModel,ready(),CaptureService.cameraSource)||current.options.isEmpty()){
             new AlertDialog.Builder(this).setTitle("Read camera settings").setMessage("Read available settings before making changes.")
                 .setNegativeButton("Cancel",null).setPositiveButton("Read",(d,w)->launch("PROGRAM_CHECK")).show();return;
         }
         List<String> keys=new ArrayList<>(),labels=new ArrayList<>();
-        String[] names={"Shutter sound","LED indicators","Photo quality","Date stamp"};
-        String[] codes={"buzzer_volume","led_mode","photo_quality","photo_stamp"};
+        String[] names={"LED indicators","Photo quality","Date stamp"};
+        String[] codes={"led_mode","photo_quality","photo_stamp"};
         for(int i=0;i<codes.length;i++)if(current.options.containsKey(codes[i])){
             keys.add(codes[i]);labels.add(names[i]+" · "+current.actual.getOrDefault(codes[i],"unknown"));
         }
@@ -546,6 +616,7 @@ public final class MainActivity extends Activity {
         boolean protectedCamera=ProgramRepository.get().protectedCamera();
         format.setEnabled(!busy&&!protectedCamera&&cameraModel==CameraModel.YI);
         cameraSettings.setEnabled(!busy&&!protectedCamera&&cameraModel==CameraModel.YI);
+        renderCameraSounds(busy);
         probe.setText("Check connection");updateWifiControls();
         boolean capturing=CaptureService.running&&"SINGLE".equals(CaptureService.mode);
         headerStatus.setText(actualReady?cameraModel.label+"  •  Connected":detecting?"Connecting to camera…":discoveryStatus());

@@ -1,0 +1,21 @@
+name: Publish signed APK v0.15.0
+on:
+  push:
+    branches: [apk-v0.15.0]
+    paths: [action-camera-control-v0.15.0.apk]
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create v0.15.0 action-camera-control-v0.15.0.apk SHA256SUMS --target "$(git rev-parse HEAD^)" --title 'Action Camera Control v0.15.0' --notes-file RELEASE-v0.15.0.md --latest

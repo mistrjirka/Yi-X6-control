@@ -79,6 +79,7 @@ class Camera:
                             else:
                                 self.config["sdcard_need_format"]="no-need"
                                 self.free=64000000
+                                if self.mode!="format-stale":self.files.clear()
                         elif id==1283:self.cwd=msg["param"];response["pwd"]=self.cwd
                         elif id==1282:
                             if self.mode=="native-no-list":
@@ -128,7 +129,7 @@ def test_case(action,mode):
             assert cam.config["sdcard_need_format"]=="no-need"
         else:
             assert r.returncode!=0,r.stdout
-            assert cam.commands.count(4)==(1 if mode=="format-reject" else 0),cam.commands
+            assert cam.commands.count(4)==(1 if mode in ("format-reject","format-stale") else 0),cam.commands
         assert not cam.shots
     elif action=="preview":
         assert r.returncode==0,r.stdout
@@ -166,7 +167,7 @@ if __name__=="__main__":
            ("native-test","normal"),("native","native-short"),("direct-test","recording"),
            ("direct-test","needs-format"),("direct-test","missing"),("direct-test","full"),
            ("direct","reject28"),("direct-test","video-mode"),("format","needs-format"),
-           ("format","missing"),("format","recording"),("format","format-reject"),("preview","normal"),
+           ("format","missing"),("format","recording"),("format","format-reject"),("format","format-stale"),("preview","normal"),
            ("native-test","native-no-events"),("native-test","native-delayed-start"),("native-test","native-no-list")]
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         for f in [pool.submit(test_case,*case) for case in cases]:f.result()

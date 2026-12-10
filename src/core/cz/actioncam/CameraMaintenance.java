@@ -75,9 +75,12 @@ public final class CameraMaintenance {
                 for(int attempt=0;attempt<5;attempt++) {
                     if(attempt>0)client.pump(YiClient.now()+1000);
                     card=readCard(client,client.settings(),sink);
-                    if(card.confirmedReady()){sink.log("FORMAT COMPLETE: card reports ready");return;}
+                    if(card.confirmedReady()){
+                        if(YiMediaDelete.empty(client,()->false)){sink.log("FORMAT COMPLETE: card ready; no media listed");return;}
+                        sink.log("Card ready, but camera still lists media. Checking again...");
+                    }
                 }
-                throw new IOException("Format acknowledged, but readiness not verified. Check connection/card before capture.");
+                throw new IOException("Format acknowledged, but empty media listing and card readiness were not verified. Restart camera and check SD card.");
             } finally {try {client.command(258,null,null);}catch(Exception ignored){}}
         }
     }

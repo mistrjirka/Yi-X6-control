@@ -6,7 +6,7 @@ import java.util.*;
 import java.util.regex.*;
 import org.json.*;
 
-/** Read-only Yi DCIM file access. Control session is owned by the caller. */
+/** Yi DCIM file access. Control session is owned by the caller. */
 public final class CameraMedia {
     public static final String ROOT="/var/www/DCIM";
     private static final Pattern FOLDER=Pattern.compile("[0-9]{3}[A-Za-z0-9_]{1,24}");
@@ -40,9 +40,15 @@ public final class CameraMedia {
         public boolean photo(){return "image/jpeg".equals(mime);}
         public boolean sameFile(Entry e){return e!=null&&!directory&&!e.directory&&key().equals(e.key())&&name.equals(e.name)&&bytes==e.bytes&&date.equals(e.date);}
     }
-    public static List<Entry> list(YiClient client,String folder) throws Exception {
+    static void enter(YiClient client,String folder) throws Exception {
         if(!validFolder(folder))throw new IOException("Invalid media folder");
-        client.command(1283,null,ROOT+(folder.isEmpty()?"":"/"+folder));
+        String suffix="/DCIM"+(folder.isEmpty()?"":"/"+folder);
+        String pwd=client.command(1283,null,"/var/www"+suffix).optString("pwd","").replaceFirst("/+$","");
+        if(!pwd.equals("/var/www"+suffix)&&!pwd.equals("/tmp/fuse_d"+suffix))
+            throw new IOException("Camera did not confirm the requested SD directory: "+pwd);
+    }
+    public static List<Entry> list(YiClient client,String folder) throws Exception {
+        enter(client,folder);
         JSONArray entries=client.command(1282,null," -D -S",10000).getJSONArray("listing");
         Map<String,Entry> result=new LinkedHashMap<>();
         for(int i=0;i<entries.length();i++){
@@ -83,7 +89,8 @@ public final class CameraMedia {
      * Caller owns destination cleanup. No retries after bytes have been written.
      */
     public static long copy(HttpURLConnection connection,Entry entry,OutputStream out,Cancel stop,Progress progress) throws IOException {
-        connection.setInstanceFollowRedirects(false);
+        connection.setInstanceFollowRedirects(false);connection.setUseCaches(false);
+        connection.setRequestProperty("Cache-Control","no-cache, no-store");
         connection.setConnectTimeout(5000);connection.setReadTimeout(10000);
         connection.setRequestProperty("Accept-Encoding","identity");
         try{

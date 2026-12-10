@@ -32,7 +32,7 @@ public final class MainActivity extends Activity {
     private ProgramPanel programPanel;
     private Spinner modelPicker;
     private Button cameraSettings,cameraSounds;
-    private TextView cameraSoundDetail;
+    private TextView cameraSoundDetail,formatDetail;
     private EditText host,port;
     private Switch autoAddress;
     private Button probe,single,format,preview,externalVideo;
@@ -277,12 +277,13 @@ public final class MainActivity extends Activity {
             .setTitle("Erase every file on the camera?")
             .setMessage("Back up important photos and videos first. Formatting cannot be undone. Keep the camera powered on.")
             .setNegativeButton("Cancel",null).setPositiveButton("Erase and format",(d,w)->launch("FORMAT")).show(),true);
+        formatDetail=label(p,"",13,Ui.MUTED,false);
 
         section(p,"Diagnostics");
         LinearLayout logActions=ui.row();
         ui.half(logActions,ui.button("View log",0,()->showLog()),true);
         ui.half(logActions,ui.button("Share log",0,()->shareLog()),false);ui.full(p,logActions);
-        ui.gap(p,14);version=label(p,"Version 0.13.0",12,Ui.MUTED,false);
+        ui.gap(p,14);version=label(p,"Version 0.14.0",12,Ui.MUTED,false);
     }
     private void showLog(){
         ScrollView scroll=new ScrollView(this);logView=ui.text(CaptureService.history(),12,Ui.INK,false);
@@ -302,7 +303,7 @@ public final class MainActivity extends Activity {
     private void switchModel(CameraModel next){
         if(busy())return;
         if(wifi.connected()||wifi.connecting())wifi.cancel();
-        cameraModel=next;prefs.edit().putString("camera_model",next.name()).apply();
+        CaptureService.formatResult="";cameraModel=next;prefs.edit().putString("camera_model",next.name()).apply();
         CaptureService.checked=false;CaptureService.cameraName=next.label;CaptureService.cameraHost="";
         CaptureService.battery="Not checked";CaptureService.card="Not checked";CaptureService.cardFree="";
         FileTransfers.invalidate();ProgramRepository.invalidate(next);
@@ -615,6 +616,10 @@ public final class MainActivity extends Activity {
         for(View v:locked)v.setEnabled(!busy);
         boolean protectedCamera=ProgramRepository.get().protectedCamera();
         format.setEnabled(!busy&&!protectedCamera&&cameraModel==CameraModel.YI);
+        String formatMessage=cameraModel!=CameraModel.YI?"Formatting is not supported remotely on X6.":
+            protectedCamera?"Startup program present. Format blocked to protect it. Use Photos → Delete all media instead, while idle.":CaptureService.formatResult;
+        formatDetail.setText(formatMessage);
+        formatDetail.setTextColor(formatMessage.startsWith("Format failed")?Ui.ERROR:Ui.MUTED);
         cameraSettings.setEnabled(!busy&&!protectedCamera&&cameraModel==CameraModel.YI);
         renderCameraSounds(busy);
         probe.setText("Check connection");updateWifiControls();

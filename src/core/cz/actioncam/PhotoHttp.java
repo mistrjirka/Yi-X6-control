@@ -15,6 +15,7 @@ public final class PhotoHttp {
         c.setConnectTimeout(5000);c.setReadTimeout(8000);
         c.setInstanceFollowRedirects(false);c.setUseCaches(false);
         c.setRequestProperty("Accept-Encoding","identity");
+        c.setRequestProperty("Cache-Control","no-cache, no-store");
     }
     private static long length(HttpURLConnection c){
         try{return Long.parseLong(c.getHeaderField("Content-Length"));}catch(Exception ignored){return -1;}

@@ -18,7 +18,7 @@ final class FilesPanel extends LinearLayout {
     private final Ui ui;
     private final Requests requests;
     private final TextView path,detail,empty,selection,error,pageLabel;
-    private final Button up,refresh,selectMode,selectPage,download,stop,openLast,prev,next;
+    private final Button up,refresh,selectMode,selectPage,download,deleteSelected,deleteAll,stop,openLast,prev,next;
     private final LinearLayout pager,selectionBar;
     private final ProgressBar progress;
     private final GridView grid;
@@ -84,8 +84,11 @@ final class FilesPanel extends LinearLayout {
         selection=ui.text("0 selected",14,Ui.INK,true);ui.half(bottom,selection,true);
         selectPage=ui.button("Select page",0,()->togglePage());ui.half(bottom,selectPage,false);
         ui.full(selectionBar,bottom);
-        download=ui.button("Download selected",1,()->downloadSelection());ui.full(selectionBar,download);
-        ui.full(this,selectionBar);
+        LinearLayout selectionActions=ui.row();
+        download=ui.button("Download selected",1,()->downloadSelection());ui.half(selectionActions,download,true);
+        deleteSelected=ui.button("Delete selected",2,this::deleteSelection);ui.half(selectionActions,deleteSelected,false);
+        ui.full(selectionBar,selectionActions);ui.full(this,selectionBar);
+        deleteAll=ui.button("Delete all media",2,this::confirmDeleteAll);ui.full(this,deleteAll);
         stop=ui.button("Cancel transfer",2,()->activity.startService(new Intent(activity,CaptureService.class).setAction("STOP")));
         stop.setVisibility(GONE);ui.full(this,stop);
         openLast=ui.button("Open last saved file",0,()->open(FileTransfers.lastSavedUri,FileTransfers.lastSavedMime));
@@ -128,15 +131,17 @@ final class FilesPanel extends LinearLayout {
         boolean waitingForUserAction=!waiting.isEmpty()&&!CameraOperationPolicy.thumbnail(waiting);
         String message=loaded?items.size()+(currentFolder.isEmpty()?" folders":" files")+
             (selecting?" · Tap to select":" · Tap a photo to preview"):"Load photos from the camera.";
-        if(waitingForUserAction)message="PREVIEW_FILE".equals(waiting)?"Opening photo…":"DOWNLOAD_FILES".equals(waiting)?"Preparing download…":"Reading folder…";
+        if(waitingForUserAction)message=FileTransfers.deleting(waiting)?"Preparing deletion…":"PREVIEW_FILE".equals(waiting)?"Opening photo…":"DOWNLOAD_FILES".equals(waiting)?"Preparing download…":"Reading folder…";
         else if(ourAction)message=FileTransfers.status;
         else if(thumbnailBusy())message+=" · Loading previews";
         else if(busy)message="Camera is busy";
-        else if(!FileTransfers.error.isEmpty()||"DOWNLOAD_FILES".equals(FileTransfers.lastAction))message=FileTransfers.status;
+        else if(!FileTransfers.error.isEmpty()||FileTransfers.deleting(FileTransfers.lastAction)||"DOWNLOAD_FILES".equals(FileTransfers.lastAction)||("LIST_FILES".equals(FileTransfers.lastAction)&&!loaded))message=FileTransfers.status;
 
         detail.setText(message);
         error.setText(FileTransfers.error);error.setVisibility(supported()&&!FileTransfers.error.isEmpty()?VISIBLE:GONE);
         refresh.setText(loaded?"Refresh":"Load files");refresh.setEnabled(supported()&&!busy);
+        deleteAll.setVisibility(activity.cameraModel()==CameraModel.YI&&!selecting?VISIBLE:GONE);
+        deleteAll.setEnabled(!busy&&loaded&&!FileTransfers.source.isEmpty());
         up.setVisibility(currentFolder.isEmpty()?GONE:VISIBLE);up.setEnabled(supported()&&!busy);
         selectMode.setVisibility(currentFolder.isEmpty()?GONE:VISIBLE);
         selectMode.setText(selecting?"Cancel":"Select");selectMode.setEnabled(supported()&&!busy);
@@ -145,7 +150,7 @@ final class FilesPanel extends LinearLayout {
         // guards requests that need the single camera connection.
         stop.setVisibility(ourAction&&!"PREVIEW_FILE".equals(CaptureService.mode)?VISIBLE:GONE);
         stop.setEnabled(!CaptureService.stopping);
-        stop.setText(CaptureService.stopping?"Cancelling…":"Cancel transfer");
+        stop.setText(CaptureService.stopping?"Cancelling…":FileTransfers.deleting(CaptureService.mode)?"Stop deleting":"Cancel transfer");
         progress.setVisibility(ourAction&&FileTransfers.total>0&&!"PREVIEW_FILE".equals(CaptureService.mode)?VISIBLE:GONE);
         long total=FileTransfers.total,bytes=FileTransfers.bytes;
         if(total>0&&ourAction&&!"PREVIEW_FILE".equals(CaptureService.mode)){
@@ -203,7 +208,11 @@ final class FilesPanel extends LinearLayout {
         for(CameraMedia.Entry e:shown)if(!selected.contains(e.key())){all=false;break;}
         selectPage.setText(all?"Clear page":"Select page");
         download.setEnabled(supported()&&!busy&&n>0&&Build.VERSION.SDK_INT>=29);
-        download.setText(n==0?"Download selected":"Download "+n+(n==1?" file":" files"));
+        download.setText(n==0?"Download selected":"Download "+n);
+        deleteSelected.setVisibility(activity.cameraModel()==CameraModel.YI?VISIBLE:GONE);
+        deleteSelected.setEnabled(!busy&&n>0&&loaded);
+        deleteSelected.setText(n==0?"Delete selected":"Delete "+n);
+        deleteAll.setVisibility(activity.cameraModel()==CameraModel.YI&&!selecting?VISIBLE:GONE);
     }
     private void toggle(CameraMedia.Entry e){
         if(e.directory)return;
@@ -222,7 +231,7 @@ final class FilesPanel extends LinearLayout {
     private void selectForDownload(CameraMedia.Entry e){
         selecting=true;if(!selected.contains(e.key()))toggle(e);else{adapter.notifyDataSetChanged();updateSelection();}
     }
-    void opened(){if(supported()&&!loaded&&!isBusy())load("",true);}
+    void opened(){if(supported()&&!isBusy())load(loaded?currentFolder:"",!loaded);}
     void closed(){
         visible=false;activity.cancelThumbnails();
         if(photoDialog!=null)photoDialog.dismiss();
@@ -246,6 +255,31 @@ final class FilesPanel extends LinearLayout {
             .setMessage(FileTransfers.sizeLabel(bytes)+" will be copied to Pictures or Movies / Action Camera. Originals stay on the camera.")
             .setNegativeButton("Cancel",null).setPositiveButton("Download",(d,w)->transfer(choice,"DOWNLOAD_FILES",newToken())).show();
     }
+    private void deleteSelection(){
+        if(isBusy()||activity.cameraModel()!=CameraModel.YI)return;
+        List<CameraMedia.Entry> choice=new ArrayList<>();
+        for(CameraMedia.Entry e:items)if(!e.directory&&selected.contains(e.key()))choice.add(e);
+        if(choice.isEmpty())return;
+        final String source=FileTransfers.source;final long rev=FileTransfers.revision;
+        new AlertDialog.Builder(activity).setTitle("Permanently delete "+choice.size()+" selected files?")
+            .setMessage("Deletes originals from the camera SD card. Copies on the phone and capture programs stay unchanged. Stop capture first.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
+                if(rev!=FileTransfers.revision||!source.equals(FileTransfers.source)){alert("File list changed. Refresh first.");return;}
+                transfer(choice,"DELETE_FILES",newToken());
+            }).show();
+    }
+    private void confirmDeleteAll(){
+        if(isBusy()||activity.cameraModel()!=CameraModel.YI||!loaded||FileTransfers.source.isEmpty())return;
+        final String source=FileTransfers.source;
+        new AlertDialog.Builder(activity).setTitle("Permanently delete all photos and videos?")
+            .setMessage("Deletes all recognized media across SD card folders, not just this page. Does not format the card or remove the startup program. Stop capture first. New captures may create more files.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Delete all media",(d,w)->{
+                if(isBusy()||!source.equals(FileTransfers.source)||activity.cameraModel()!=CameraModel.YI){alert("Camera changed. Refresh first.");return;}
+                try{
+                    if(!launch(requests.make("DELETE_ALL").putExtra("expected_source",source).putExtra("folder",""),newToken()))alert("Wait for the camera operation.");
+                }catch(Exception e){alert(e.getMessage());}
+            }).show();
+    }
     private void showVideo(CameraMedia.Entry e){
         new AlertDialog.Builder(activity).setTitle(e.name)
             .setMessage("Video · "+FileTransfers.sizeLabel(e.bytes)+"\n"+e.date+"\n\nVideo preview is unavailable. Select it to download and play on the phone.")
@@ -254,7 +288,7 @@ final class FilesPanel extends LinearLayout {
     private boolean transfer(List<CameraMedia.Entry> choice,String action,long token){
         if(isBusy()||choice.isEmpty()||!supported())return false;
         boolean thumb="THUMBNAILS".equals(action),preview="PREVIEW_FILE".equals(action);
-        if(!thumb&&!preview&&Build.VERSION.SDK_INT<29){alert("Downloads require Android 10 or later.");return false;}
+        if(!thumb&&!preview&&!FileTransfers.deleting(action)&&Build.VERSION.SDK_INT<29){alert("Downloads require Android 10 or later.");return false;}
         try{
             Intent i=requests.make(action);
             if(FileTransfers.source.isEmpty())throw new IllegalArgumentException("Refresh files first.");

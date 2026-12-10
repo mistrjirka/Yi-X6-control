@@ -34,8 +34,9 @@ public final class CaptureService extends Service {
     private volatile boolean cancel;
     private Thread worker;
     private Network sessionNetwork;
+    static volatile String formatResult="";
     public static boolean isFileAction(String action){
-        return "LIST_FILES".equals(action)||"DOWNLOAD_FILES".equals(action)||"PREVIEW_FILE".equals(action)||"THUMBNAILS".equals(action);
+        return "LIST_FILES".equals(action)||"DOWNLOAD_FILES".equals(action)||"PREVIEW_FILE".equals(action)||"THUMBNAILS".equals(action)||FileTransfers.deleting(action);
     }
     public static synchronized String history() { return android.text.TextUtils.join("\n",messages); }
     private void log(String message) {
@@ -120,6 +121,7 @@ public final class CaptureService extends Service {
         cancel=false;stopping=false;mode=action;
         requestToken=intent.getLongExtra("request_token",0);operationSerial++;running=true;
         periodMs=60000;
+        if(format){formatResult="Formatting / checking SD card…";FileTransfers.invalidate();}
         if(files)FileTransfers.begin(action,requestToken);
         else {lastError="";lastStatus="Connecting";}
         sessionNetwork=null;
@@ -134,7 +136,7 @@ public final class CaptureService extends Service {
             try {
                 wake.acquire();
                 if(model==CameraModel.LAMAX){
-                    if(format||"PROGRAM_INSTALL".equals(action)||"CAMERA_SETTING".equals(action)||CameraSounds.accepts(action))
+                    if(format||FileTransfers.deleting(action)||"PROGRAM_INSTALL".equals(action)||"CAMERA_SETTING".equals(action)||CameraSounds.accepts(action))
                         throw new IOException("This camera operation is not supported on Lamax");
                     try(LamaxBackend.Connection c=LamaxBackend.connect(this,autoAddress?model.host:manualHost,
                             autoAddress?model.port:manualPort,()->cancel,this::log)){
@@ -208,7 +210,7 @@ public final class CaptureService extends Service {
                         }
                         if(startupPresent&&!files)
                             throw new IOException("Startup file present. Read Schedule. Power off and remove it before manual control.");
-                        if(format){CameraMaintenance.format(connector,this::log);FileTransfers.invalidate();ProgramRepository.invalidate(model);}
+                        if(format){CameraMaintenance.format(connector,this::log);FileTransfers.invalidate();ProgramRepository.invalidate(model);formatResult="Formatted · no media listed by camera";}
                         else if(files){
                             try(MediaAccess reader=new YiMediaAccess(connector,sessionNetwork,host,startupPresent,this::log)){
                                 runFiles(reader,intent,source,()->cancel);
@@ -219,6 +221,7 @@ public final class CaptureService extends Service {
                 }
                 log(cancel?"Stopped":"Finished");
             } catch(Exception e) {
+                if(format){formatResult="Format failed or not verified: "+e.getMessage();FileTransfers.invalidate();}
                 if("PHOTO_SIZE_TEST".equals(action))PhotoSampleStore.failed(model,cameraSource,e.getMessage());
                 if(CameraSounds.accepts(action))CameraSounds.failed(e.getMessage());
                 else if(program||"PROBE".equals(action)||preview)ProgramRepository.failed(model,e.getMessage());
@@ -252,6 +255,7 @@ public final class CaptureService extends Service {
     private void runFiles(MediaAccess reader,Intent intent,String source,CaptureRunner.Stop stop)throws Exception{
         if("LIST_FILES".equals(intent.getAction()))
             FileTransfers.list(reader,intent.getStringExtra("folder"),source,intent.getBooleanExtra("latest_folder",false),stop,this::log);
+        else if(FileTransfers.deleting(intent.getAction()))FileTransfers.delete(reader,intent,source,stop,this::log);
         else FileTransfers.transfer(this,reader,intent,"PREVIEW_FILE".equals(intent.getAction()),stop,this::log);
     }
     private static Socket openDataSocket(Network network,String host)throws IOException{

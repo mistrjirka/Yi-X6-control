@@ -28,6 +28,10 @@ final class YiMediaAccess implements MediaAccess {
         for(long handle:handles)if(handle!=-1)throw new IOException("Wrong camera media identity");
         return list(folder,stop);
     }
+    @Override public void delete(String folder,List<CameraMedia.Entry> selected,boolean all,CaptureRunner.Stop stop,CaptureRunner.Sink progress)throws Exception{
+        if(all)YiMediaDelete.all(client,stop,progress);
+        else YiMediaDelete.selected(client,folder,selected,stop,progress);
+    }
     @Override public void prepare(boolean thumbnails,CaptureRunner.Stop stop)throws Exception{
         if(stop.stopped())throw new InterruptedIOException("Cancelled");
         if(network==null)throw new IOException("Camera Wi-Fi is not available");

@@ -28,6 +28,11 @@ final class FileTransfers {
     static volatile boolean loaded=false;
     static volatile String source="";
     static int completed;
+    static boolean deleting(String action){return "DELETE_FILES".equals(action)||"DELETE_ALL".equals(action);}
+    static void clearListing(){
+        entries=Collections.emptyList();loaded=false;source="";preview=null;previewEntry=null;
+        clearThumbnails();revision++;
+    }
     static void invalidate(){
         entries=Collections.emptyList();folder="";loaded=false;source="";error="";status="Browse the camera SD card";revision++;
         preview=null;previewEntry=null;clearThumbnails();
@@ -36,15 +41,17 @@ final class FileTransfers {
         if(CameraOperationPolicy.thumbnail(action)){thumbnailStatus="Loading previews";return;}
         lastAction=action;
         error="";bytes=0;total=0;completed=0;preview=null;previewEntry=null;openUri=null;openMime="";
-        status="LIST_FILES".equals(action)?"Reading SD card…":"PREVIEW_FILE".equals(action)?"Opening photo…":"Preparing download…";
+        if("LIST_FILES".equals(action)||deleting(action))clearListing();
+        status="LIST_FILES".equals(action)?"Reading SD card…":deleting(action)?"Checking camera files for deletion…":"PREVIEW_FILE".equals(action)?"Opening photo…":"Preparing download…";
     }
     static void fail(String action,Exception e){
         if(CameraOperationPolicy.thumbnail(action)){thumbnailStatus="";return;}
-        error=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();status="File operation failed";
+        error=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+        status=deleting(action)?"Deletion incomplete · "+completed+" acknowledged. Refresh to check.":"File operation failed";
     }
     static void cancelled(String action){
         if(CameraOperationPolicy.thumbnail(action)){thumbnailStatus="";return;}
-        status="PREVIEW_FILE".equals(action)?"Preview cancelled":"DOWNLOAD_FILES".equals(action)?
+        status=deleting(action)?"Deletion cancelled · "+completed+" acknowledged. Refresh to check.":"PREVIEW_FILE".equals(action)?"Preview cancelled":"DOWNLOAD_FILES".equals(action)?
             "Cancelled. "+completed+" files saved":"File loading cancelled";
     }
     static void finish(String action,long token){
@@ -53,15 +60,39 @@ final class FileTransfers {
     }
     static void list(MediaAccess reader,String target,String resolvedSource,boolean newest,CaptureRunner.Stop stop,CaptureRunner.Sink log)throws Exception{
         if(!CameraMedia.validFolder(target))throw new IOException("Invalid folder");
-        List<CameraMedia.Entry> result=reader.list(target,stop);
-        if(newest&&target.isEmpty()&&!result.isEmpty()){
-            target=result.get(0).name;result=reader.list(target,stop);
-        }
+        // Always start at the actual root, not a cursor left in a deleted folder.
+        List<CameraMedia.Entry> root=reader.list("",stop);
+        boolean exists=false;
+        for(CameraMedia.Entry dir:root)if(dir.directory&&dir.name.equals(target)){exists=true;break;}
+        if(!target.isEmpty()&&!exists)target="";
+        if(newest&&target.isEmpty()&&!root.isEmpty())target=root.get(0).name;
+        List<CameraMedia.Entry> result=target.isEmpty()?root:reader.list(target,stop);
         if(stop.stopped())throw new InterruptedIOException("Cancelled");
-        if(!resolvedSource.equals(source))clearThumbnails();
+        clearThumbnails();
         folder=target;entries=Collections.unmodifiableList(new ArrayList<>(result));loaded=true;source=resolvedSource;revision++;
         status=result.size()+(target.isEmpty()?" folders":" media files");
         log.log("Listed "+status);
+    }
+    static void delete(MediaAccess reader,Intent request,String resolvedSource,CaptureRunner.Stop stop,CaptureRunner.Sink log)throws Exception{
+        boolean all="DELETE_ALL".equals(request.getAction());
+        String target=request.getStringExtra("folder");
+        List<CameraMedia.Entry> wanted=new ArrayList<>();
+        if(!all){
+            String[] names=request.getStringArrayExtra("names"),dates=request.getStringArrayExtra("dates");
+            long[] sizes=request.getLongArrayExtra("sizes"),handles=request.getLongArrayExtra("handles");
+            if(!CameraMedia.validFolder(target)||target.isEmpty()||names==null||dates==null||sizes==null||handles==null||
+                names.length==0||names.length>1000||dates.length!=names.length||sizes.length!=names.length||handles.length!=names.length)
+                throw new IOException("Invalid selection");
+            for(int i=0;i<names.length;i++){
+                if(handles[i]!=-1||!CameraMedia.validName(names[i])||CameraMedia.mime(names[i])==null)
+                    throw new IOException("Invalid media selection");
+                wanted.add(new CameraMedia.Entry(target,names[i],dates[i],sizes[i],false));
+            }
+        }
+        reader.delete(target,wanted,all,stop,name->{completed++;status="Deleted (acknowledged) "+completed+": "+name;log.log(status);});
+        list(reader,all?"":target,resolvedSource,false,stop,log);
+        status=completed+" files deleted; camera listing refreshed";
+        log.log(status);
     }
     private static String size(long bytes){
         if(bytes<0)return "Unknown size";

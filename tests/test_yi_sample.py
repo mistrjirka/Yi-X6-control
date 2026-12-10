@@ -44,7 +44,7 @@ def exercise(scenario):
                             if scenario!="clock-reject":settings[q["type"]]=q["param"]
                         elif cmd==1:
                             assert q["type"]=="camera_clock";r["param"]=settings["camera_clock"]
-                        elif cmd==1283:cwd=q["param"]
+                        elif cmd==1283:cwd=q["param"];r["pwd"]=cwd
                         elif cmd==1282:
                             r["listing"]=[{"100MEDIA/":"0 bytes|2026-11-29"}] if cwd=="/var/www/DCIM" else [
                                 {name:f"{size} bytes|2026-11-29 12:00:00"} for name,size in photos.items()]

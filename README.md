@@ -2,7 +2,7 @@
 
 Native Android app for Xiaomi Yi and Lamax Action X6, implemented independently using their camera protocols. No cloud account, proprietary camera SDK, copied vendor app code or firmware binaries.
 
-**Current version: 0.14.0.** [Download APK](https://github.com/mistrjirka/Yi-X6-control/releases/tag/v0.14.0). ARM64, Android 8 (API 26) or later. Physical X6 testing is still required.
+**Current version: 0.15.0.** [Download APK](https://github.com/mistrjirka/Yi-X6-control/releases/latest). ARM64, Android 8 (API 26) or later. Physical X6 testing is still required.
 
 ## Use
 
@@ -10,7 +10,7 @@ Native Android app for Xiaomi Yi and Lamax Action X6, implemented independently 
 2. Camera: live view, with single-photo capture where the firmware advertises it.
 3. Schedule: choose **Scheduled** (working hours, repeated every day) or **Continuous** (all day). Set photos per group and repeat interval in minutes. Both modes use the same cadence. Photo spacing, resolution and other photo patterns are under Advanced. Drafts save on the phone. Use Apply to install on the camera.
 4. Settings -> Camera sounds: choose **Muted**, **Quiet** or **Loud**, then Apply. The app reads available values and verifies the result. It can change the beeper while a capture program is installed, without stopping capture. Startup and error tones still need a physical-camera test.
-5. Photos: browse, preview, select and download. Thumbnails load in the background. On Xiaomi Yi, Delete selected and Delete all media require confirmation and an idle camera. Deletion preserves the installed startup program. Refresh clears stale media and thumbnails.
+5. Photos: browse, preview, select and download. Thumbnails load in the background. On Xiaomi Yi, Delete selected and Delete all media require confirmation and an idle camera. Deletion preserves the installed startup program. Refresh clears stale media and thumbnails. Each media tile shows its relative age from the camera timestamp, updated every second while the gallery is visible. The exact timestamp remains available in the preview. Accuracy depends on the camera clock.
 
 **Yi:** the experimental SD startup script supports repeated photo groups or continuous time-lapse. Install and verify readback before powering the camera off and on. To remove an existing program, power off and back up/remove its startup file using an SD-card reader. Exact camera-side timing and reboot behavior are not verified on real hardware. Experimental daily time windows synchronize the camera clock at installation and fall back to all-day capture when the generated clock helper detects invalid time. Test the actual camera before unattended use.
 

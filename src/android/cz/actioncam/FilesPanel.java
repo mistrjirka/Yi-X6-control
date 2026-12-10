@@ -9,6 +9,8 @@ import android.os.*;
 import android.view.*;
 import android.widget.*;
 import java.util.*;
+import java.time.Instant;
+import java.time.ZoneId;
 
 /** Small paged gallery. Preview reads are temporary. Only Download writes to phone storage. */
 final class FilesPanel extends LinearLayout {
@@ -29,10 +31,11 @@ final class FilesPanel extends LinearLayout {
     private String currentFolder="";
     private long revision=-1,thumbRevision=-1,finished=-1,previewToken=0;
     private int page=0;
+    private long ageUpdated=-1;
     private boolean selecting,visible,loaded;
     private AlertDialog photoDialog;
     private ImageView previewImage;
-    private TextView previewStatus;
+    private TextView previewStatus,previewAge;
     private CameraMedia.Entry previewTarget;
     private String previewSource="";
 
@@ -126,6 +129,9 @@ final class FilesPanel extends LinearLayout {
         if(thumbRevision!=FileTransfers.thumbnailRevision){
             thumbRevision=FileTransfers.thumbnailRevision;refreshVisibleThumbnails();
         }
+        // Recompute only visible labels, without rebinding images or accessing the camera.
+        long second=System.currentTimeMillis()/1000;
+        if(onScreen&&second!=ageUpdated){ageUpdated=second;refreshVisibleAges();}
         boolean busy=isBusy(),ourAction=CaptureService.running&&CaptureService.isFileAction(CaptureService.mode)&&!thumbnailBusy();
         String waiting=activity.pendingFileAction();
         boolean waitingForUserAction=!waiting.isEmpty()&&!CameraOperationPolicy.thumbnail(waiting);
@@ -184,6 +190,24 @@ final class FilesPanel extends LinearLayout {
                 if(entry.key().equals(h.key))bindThumbnail(h,entry);
             }
         }
+    }
+    private String mediaAge(CameraMedia.Entry entry){
+        return MediaAge.label(entry.date,Instant.now(),ZoneId.systemDefault());
+    }
+    private void setAge(Holder h,CameraMedia.Entry entry){
+        h.age.setVisibility(entry.directory?GONE:VISIBLE);
+        if(!entry.directory){String age=mediaAge(entry);if(!age.contentEquals(h.age.getText()))h.age.setText(age);}
+    }
+    private void refreshVisibleAges(){
+        int first=grid.getFirstVisiblePosition();
+        for(int i=0;i<grid.getChildCount();i++){
+            int position=first+i;Object tag=grid.getChildAt(i).getTag();
+            if(position<shown.size()&&tag instanceof Holder){
+                Holder h=(Holder)tag;CameraMedia.Entry e=shown.get(position);
+                if(e.key().equals(h.key))setAge(h,e);
+            }
+        }
+        if(previewAge!=null&&previewTarget!=null){String age=mediaAge(previewTarget);if(!age.contentEquals(previewAge.getText()))previewAge.setText(age);}
     }
     private void bindThumbnail(Holder h,CameraMedia.Entry entry){
         Bitmap image=entry.photo()?FileTransfers.thumbnail(entry):null;
@@ -282,7 +306,7 @@ final class FilesPanel extends LinearLayout {
     }
     private void showVideo(CameraMedia.Entry e){
         new AlertDialog.Builder(activity).setTitle(e.name)
-            .setMessage("Video · "+FileTransfers.sizeLabel(e.bytes)+"\n"+e.date+"\n\nVideo preview is unavailable. Select it to download and play on the phone.")
+            .setMessage("Video · "+FileTransfers.sizeLabel(e.bytes)+"\n"+mediaAge(e)+"\n"+e.date+"\n\nVideo preview is unavailable. Select it to download and play on the phone.")
             .setNegativeButton("Close",null).setPositiveButton("Select",(d,w)->selectForDownload(e)).show();
     }
     private boolean transfer(List<CameraMedia.Entry> choice,String action,long token){
@@ -344,12 +368,13 @@ final class FilesPanel extends LinearLayout {
         int height=Math.min(ui.dp(460),activity.getResources().getDisplayMetrics().heightPixels*5/9);
         layout.addView(view,new LinearLayout.LayoutParams(-1,height));
         ui.full(layout,ui.text(FileTransfers.sizeLabel(entry.bytes)+(entry.date.isEmpty()?"":"  "+entry.date),13,Ui.MUTED,false));
+        previewAge=ui.text(mediaAge(entry),14,Ui.INK,true);ui.full(layout,previewAge);
         previewStatus=ui.text(image==null?"Loading preview…":"Loading full preview…",13,Ui.MUTED,false);
         ui.full(layout,previewStatus);
         photoDialog=new AlertDialog.Builder(activity).setTitle(entry.name).setView(layout).setNegativeButton("Close",null)
             .setPositiveButton("Select",(a,b)->selectForDownload(entry)).create();
         photoDialog.setOnDismissListener(d->{
-            long token=previewToken;previewToken=0;previewTarget=null;previewImage=null;previewStatus=null;
+            long token=previewToken;previewToken=0;previewTarget=null;previewImage=null;previewStatus=null;previewAge=null;
             photoDialog=null;activity.cancelFileRequest(token);
         });photoDialog.show();
     }
@@ -383,14 +408,15 @@ final class FilesPanel extends LinearLayout {
                 ui.gap(tile,5);
                 TextView name=ui.text("",13,Ui.INK,true),meta=ui.text("",12,Ui.MUTED,false);
                 name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                ui.full(tile,name);ui.full(tile,meta);
-                h=new Holder(tile,name,meta,placeholder,mark,image);tile.setTag(h);recycled=tile;
+                TextView age=ui.text("",13,Ui.INK,true);
+                ui.full(tile,age);ui.full(tile,name);ui.full(tile,meta);
+                h=new Holder(tile,name,meta,age,placeholder,mark,image);tile.setTag(h);recycled=tile;
             }else h=(Holder)recycled.getTag();
             CameraMedia.Entry e=getItem(pos);
             boolean checked=selected.contains(e.key());
             h.tile.setBackground(ui.outline(Ui.SURFACE,10,checked?Ui.ACCENT:Ui.LINE));
             h.name.setText(e.label);h.meta.setText(e.directory?"Folder":FileTransfers.sizeLabel(e.bytes));
-            h.key=e.key();bindThumbnail(h,e);
+            h.key=e.key();setAge(h,e);bindThumbnail(h,e);
             h.mark.setVisibility(selecting&&checked?VISIBLE:GONE);
             h.tile.setContentDescription(e.name+(e.directory?", folder":selecting?(checked?", selected":", not selected"):e.photo()?", preview photo":", video"));
             return recycled;
@@ -398,9 +424,9 @@ final class FilesPanel extends LinearLayout {
     }
     private static final class Holder{
         String key="";
-        final LinearLayout tile;final TextView name,meta,placeholder,mark;final ImageView image;
-        Holder(LinearLayout tile,TextView name,TextView meta,TextView placeholder,TextView mark,ImageView image){
-            this.tile=tile;this.name=name;this.meta=meta;this.placeholder=placeholder;this.mark=mark;this.image=image;
+        final LinearLayout tile;final TextView name,meta,age,placeholder,mark;final ImageView image;
+        Holder(LinearLayout tile,TextView name,TextView meta,TextView age,TextView placeholder,TextView mark,ImageView image){
+            this.tile=tile;this.name=name;this.meta=meta;this.age=age;this.placeholder=placeholder;this.mark=mark;this.image=image;
         }
     }
 }
